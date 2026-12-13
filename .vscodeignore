@@ -1,0 +1,10 @@
+**/__pycache__/**
+**/*.pyc
+.vscode/**
+.github/**
+node_modules/**
+tests/**
+images/screens/**
+*.vsix
+.gitignore
+.pytest_cache/**

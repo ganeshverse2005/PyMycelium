@@ -1,0 +1,87 @@
+# PyMycelium: Python Code Map
+
+**See the code between the code.** Every call, in the order it runs.
+
+See how the Python code in your workspace fits together. Like the fungal network that quietly connects a forest, your code is held together by calls and imports you can't see. PyMycelium reads your project and draws its **call graph with every call numbered in the order it runs**, along with class, module and folder dependency maps. Each map is linked to your editor.
+
+> **Requires Python 3.10 or newer.** On first use, PyMycelium offers to install the four packages it needs (fastapi, uvicorn, httpx, python-multipart) into a private environment.
+
+![Tracing what a method calls, in execution order](images/screens/trace.png)
+
+## Features
+
+**Calls in execution order.** `f(g(), h())` is drawn as `g` 1, `h` 2, `f` 3, the order Python actually runs them. Double-click any function to trace what it calls, or who calls it, as deep as you like.
+
+**Linked to your code.** Click a node and the file opens in your editor at that function. Press **Ctrl+Alt+G** inside a function to find it in the graph, or turn on `pymycelium.followCursor` to follow your cursor as you move.
+
+![Selecting a method opens its code with numbered call sites](images/screens/code-sync.png)
+
+**Four maps, three zoom levels.** Calls, classes (inheritance, has-a, creates, uses), modules (import cycles in red) and folders. Each one works for the whole workspace, one folder, or one file. Right-click a folder or `.py` file in the Explorer and choose **Visualize with PyMycelium**.
+
+![Class relationships inside a package](images/screens/classes.png)
+![Module imports grouped by folder](images/screens/modules.png)
+
+**Hover for context.** Every node shows its file, folder, full name, size, how often it's called and its docstring.
+
+![Hover card](images/screens/hover.png)
+
+**Built for big codebases.** Tested on 10,700 Python files (4.7 million lines, 1.16 million calls). Graphs above your chosen size collapse into files or folders that you double-click to open. Saving a file re-analyses only what changed.
+
+![A thousand-function package as a map, hubs drawn larger](images/screens/large.png)
+
+## Getting started
+
+1. Open a folder that contains Python code.
+2. Click **PyMycelium** in the status bar, or run **PyMycelium: Visualize Workspace** from the Command Palette.
+3. On first use, choose **Create a private venv** when PyMycelium asks to install its packages.
+
+If your organisation blocks Python in some folders, set **`pymycelium.pythonPath`** to a `python.exe` you are allowed to run. That Python needs the four packages above.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| PyMycelium: Visualize Workspace | Analyse the workspace and open the map |
+| Visualize with PyMycelium (Explorer right-click) | Open the map scoped to that folder or file |
+| PyMycelium: Show Current Function in Graph (`Ctrl+Alt+G`) | Find the function under the cursor |
+| PyMycelium: Open Graph in Browser | Open the map in Chrome or Edge instead |
+| PyMycelium: Re-analyse Workspace | Force a fresh analysis |
+| PyMycelium: Clear Cache | Delete stored analyses (your code is never touched) |
+| PyMycelium: Set Up Python Environment | Install or repair the analyzer's packages |
+| PyMycelium: Stop Analyzer | Stop the background process |
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `pymycelium.pythonPath` | auto | Python used for the analyzer |
+| `pymycelium.openIn` | `panel` | `panel` (beside your code) or `browser` |
+| `pymycelium.autoRefreshOnSave` | `true` | Re-analyse when Python files change |
+| `pymycelium.followCursor` | `false` | Highlight the function under the cursor |
+| `pymycelium.port` | `0` | Analyzer port (0 = pick a free one) |
+
+## Privacy and security
+
+* **Your code stays on your computer.** The analyzer runs locally and never uploads anything. It reads files with Python's parser and **never executes your code**.
+* It answers only requests addressed to this computer from its own pages, so websites and other devices can't query it. Reading folders and clearing the cache also require a secret token that changes every session.
+* It starts only when you use PyMycelium, and it exits when VS Code closes, including after a crash.
+* The graph page loads its code viewer (Monaco) and fonts from public CDNs. When offline, it falls back to a built-in viewer.
+* Analyses are cached in `~/.pymycelium`, limited to the 40 most recent projects. **PyMycelium: Clear Cache** removes everything.
+
+## Limits
+
+Static analysis can't follow calls made through `getattr`, dictionaries of functions, monkey-patching or untyped parameters. These appear as "not resolved" in a function's call list and are never guessed. Memory use is roughly 200 MB per 1,000 Python files while analysing.
+
+## Without VS Code
+
+The analyzer is also a standalone web app. It takes a GitHub link, a folder upload or pasted code:
+
+```
+cd server
+python -m pip install -r requirements.txt
+python run.py          # opens http://127.0.0.1:8000
+```
+
+## Feedback
+
+Bugs and ideas: [github.com/ganeshverse2005/PyMycelium/issues](https://github.com/ganeshverse2005/PyMycelium/issues)

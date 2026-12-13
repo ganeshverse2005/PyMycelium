@@ -1,0 +1,155 @@
+{
+  "name": "pymycelium",
+  "displayName": "PyMycelium — Python Code Map",
+  "description": "Map your Python code: call graphs numbered in execution order, class and import maps, import-cycle detection. Click any node to jump to the code. 100% local.",
+  "version": "1.0.0",
+  "publisher": "devspace999",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "python",
+    "call graph",
+    "dependency graph",
+    "code map",
+    "visualization",
+    "architecture",
+    "mycelium"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "pymycelium.visualizeWorkspace",
+        "title": "Visualize Workspace",
+        "category": "PyMycelium",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "pymycelium.visualizeResource",
+        "title": "Visualize with PyMycelium",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.revealInGraph",
+        "title": "Show Current Function in Graph",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.openInBrowser",
+        "title": "Open Graph in Browser (Chrome / Edge)",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.refresh",
+        "title": "Re-analyse Workspace",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.setupPython",
+        "title": "Set Up Python Environment",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.clearCache",
+        "title": "Clear Cache",
+        "category": "PyMycelium"
+      },
+      {
+        "command": "pymycelium.stopServer",
+        "title": "Stop Analyzer",
+        "category": "PyMycelium"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "pymycelium.visualizeResource",
+          "when": "explorerResourceIsFolder || resourceExtname == .py",
+          "group": "navigation@90"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "pymycelium.revealInGraph",
+          "when": "editorLangId == python",
+          "group": "navigation@90"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "pymycelium.visualizeWorkspace",
+          "when": "editorLangId == python",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "pymycelium.revealInGraph",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g",
+        "when": "editorLangId == python"
+      }
+    ],
+    "configuration": {
+      "title": "PyMycelium",
+      "properties": {
+        "pymycelium.pythonPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Python used to run the analyzer, e.g. `C:\\\\Users\\\\you\\\\pymycelium\\\\.venv\\\\Scripts\\\\python.exe`. Leave empty to auto-detect (PyMycelium's own venv, then `py`, `python`, `python3`)."
+        },
+        "pymycelium.openIn": {
+          "type": "string",
+          "enum": [
+            "panel",
+            "browser"
+          ],
+          "default": "panel",
+          "enumDescriptions": [
+            "Inside VS Code, beside your code",
+            "In your default browser (Chrome / Edge); clicks still open files in VS Code"
+          ],
+          "description": "Where the graph opens."
+        },
+        "pymycelium.autoRefreshOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Re-analyse when a Python file is saved, created or deleted (only changed files are re-parsed)."
+        },
+        "pymycelium.followCursor": {
+          "type": "boolean",
+          "default": false,
+          "description": "Highlight the function under the cursor in the graph as you move around the code."
+        },
+        "pymycelium.port": {
+          "type": "number",
+          "default": 0,
+          "description": "Port for the local analyzer. 0 picks a free port."
+        }
+      }
+    }
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#16243a",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ganeshverse2005/PyMycelium.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ganeshverse2005/PyMycelium/issues"
+  },
+  "homepage": "https://github.com/ganeshverse2005/PyMycelium#readme"
+}

@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyMycelium — Python code map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand" title="PyMycelium">
+    <svg viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+      <circle cx="6" cy="7" r="3.2" class="b1"/><circle cx="22" cy="7" r="3.2" class="b2"/>
+      <circle cx="14" cy="21" r="3.2" class="b3"/><path d="M8.6 8.6 12 18.4M19.4 8.6 16 18.4M9.2 7h9.6" class="bl"/>
+    </svg>
+    <span>PyMycelium</span>
+  </div>
+  <div class="project" id="projectLabel">No project open</div>
+  <nav class="views" id="viewTabs" role="tablist" aria-label="Graph type">
+    <button data-view="calls" class="on" role="tab">Calls</button>
+    <button data-view="classes" role="tab">Classes</button>
+    <button data-view="modules" role="tab">Modules</button>
+    <button data-view="folders" role="tab">Folders</button>
+  </nav>
+  <div class="search">
+    <input id="search" type="search" placeholder="Find a function, class or file  ( / )" autocomplete="off" disabled>
+    <div id="searchResults" class="results" hidden></div>
+  </div>
+  <button class="icon" id="themeBtn" title="Switch light / dark">◐</button>
+</header>
+
+<main class="shell" id="shell">
+  <!-- ========================= left: sources + tree -->
+  <aside class="left" id="left">
+    <section class="sources" id="sources">
+      <div class="srctabs" role="tablist">
+        <button data-src="gh" class="on">GitHub</button>
+        <button data-src="folder">Folder</button>
+        <button data-src="zip">Zip</button>
+        <button data-src="paste">Paste</button>
+      </div>
+      <form class="src" data-src="gh" id="ghForm">
+        <input id="ghUrl" placeholder="https://github.com/owner/repo" required>
+        <details class="token"><summary>Private repo or rate-limited?</summary>
+          <input id="ghToken" type="password" placeholder="GitHub token (used once, never stored)">
+        </details>
+        <button class="primary" type="submit">Analyse repository</button>
+      </form>
+      <div class="src" data-src="folder" hidden>
+        <label class="drop" id="dropZone">
+          <input type="file" id="folderInput" webkitdirectory multiple hidden>
+          <strong>Choose a folder</strong><span>or drop one here. Only .py files are uploaded; everything else is listed.</span>
+        </label>
+      </div>
+      <div class="src" data-src="zip" hidden>
+        <label class="drop"><input type="file" id="zipInput" accept=".zip" hidden>
+          <strong>Choose a .zip</strong><span>The archive is unpacked on the server.</span></label>
+      </div>
+      <form class="src" data-src="paste" id="pasteForm" hidden>
+        <input id="pasteName" value="snippet.py" aria-label="File name">
+        <textarea id="pasteCode" spellcheck="false" placeholder="Paste Python code here"></textarea>
+        <button class="primary" type="submit">Visualise code</button>
+      </form>
+      <div class="job" id="job" hidden>
+        <div class="jobstage" id="jobStage">Starting…</div>
+        <div class="bar"><i id="jobBar"></i></div>
+      </div>
+      <div class="recent" id="recent"></div>
+    </section>
+    <div class="treehead">
+      <span>Files</span>
+      <button class="link" id="treeGlobal" title="Show the whole project">Whole project</button>
+    </div>
+    <div class="tree" id="tree" tabindex="0" aria-label="Project files"><div class="empty">Open a repository, folder or snippet to see its files.</div></div>
+  </aside>
+  <div class="gutter" data-resize="left"></div>
+
+  <!-- ========================= center: graph -->
+  <section class="center">
+    <div class="toolbar">
+      <div class="crumbs" id="crumbs"></div>
+      <div class="tools">
+        <label class="tog" title="Show calls into libraries outside the project"><input type="checkbox" id="optExt"> Libraries</label>
+        <label class="tog" title="Show print, len, str.join and other built-ins"><input type="checkbox" id="optBuiltins"> Built-ins</label>
+        <label class="tog" title="Show neighbours outside the current folder or file, faded"><input type="checkbox" id="optContext" checked> Neighbours</label>
+        <select id="optGroup" title="Group nodes into boxes">
+          <option value="auto">Group: auto</option><option value="none">No grouping</option>
+          <option value="file">Group by file</option><option value="class">Group by class</option><option value="folder">Group by folder</option>
+        </select>
+        <select id="optLayout" title="Layout">
+          <option value="auto">Layout: auto</option><option value="fcose">Organic</option>
+          <option value="dagre-LR">Flow left → right</option><option value="dagre-TB">Flow top → bottom</option>
+          <option value="concentric">Rings by fan-in</option><option value="grid">Grid</option>
+        </select>
+        <select id="optMax" title="Above this many nodes the view collapses to files or folders">
+          <option value="400">Max 400</option><option value="1200" selected>Max 1,200</option>
+          <option value="3000">Max 3,000</option><option value="8000">Max 8,000</option>
+        </select>
+        <button class="icon" id="fitBtn" title="Fit to screen (F)">⤢</button>
+        <button class="icon" id="pngBtn" title="Save as PNG">⇩</button>
+      </div>
+    </div>
+    <div class="stage">
+      <div id="cy" aria-label="Dependency graph"></div>
+      <div class="banner" id="banner" hidden></div>
+      <div class="welcome" id="welcome">
+        <h1>See how your Python fits together</h1>
+        <p>Paste a GitHub link, drop a folder or paste a snippet. You get the call graph with every call numbered in the order it runs, plus class, module and folder maps, all linked to the source.</p>
+        <ul>
+          <li><b>Click</b> a node to open its code</li>
+          <li><b>Double-click</b> to zoom into a file or folder, or to trace a function</li>
+          <li><b>Hover</b> to see where a node lives and what it touches</li>
+        </ul>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="busy" id="busy" hidden><i></i></div>
+    </div>
+  </section>
+  <div class="gutter" data-resize="right"></div>
+
+  <!-- ========================= right: code + details -->
+  <aside class="right" id="right">
+    <div class="rtabs" role="tablist">
+      <button data-pane="code" class="on">Code</button>
+      <button data-pane="details">Details</button>
+      <button data-pane="overview">Overview</button>
+    </div>
+    <div class="pane" data-pane="code">
+      <div class="filebar" id="fileBar">No file open</div>
+      <div id="editor"></div>
+    </div>
+    <div class="pane scroll" data-pane="details" id="details" hidden><div class="empty">Select a node to see what it calls, in order, and who calls it.</div></div>
+    <div class="pane scroll" data-pane="overview" id="overview" hidden><div class="empty">Project statistics appear here.</div></div>
+  </aside>
+</main>
+<footer class="status" id="status">Ready</footer>
+<div class="tip" id="tip" hidden></div>
+
+<script src="/static/vendor/cytoscape.min.js"></script>
+<script src="/static/vendor/layout-base.js"></script>
+<script src="/static/vendor/cose-base.js"></script>
+<script src="/static/vendor/cytoscape-fcose.js"></script>
+<script src="/static/vendor/cytoscape-dagre.js"></script>
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
