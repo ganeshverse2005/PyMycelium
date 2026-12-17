@@ -406,6 +406,87 @@ class Linker:
             return nid, ("b" if self.nodes[nid].info.get("builtin") else "e"), "call"
         return None, "u", "call"
 
+    # ================================================================== occurrence index
+    @staticmethod
+    def occ_key(t: Target | None) -> str | None:
+        """Stable key for 'the thing this expression refers to'."""
+        if t is None:
+            return None
+        k = t[0]
+        if k == "sym":
+            return t[1]
+        if k == "ext":
+            name = clean_ext(t[1])
+            if name.startswith("builtins."):
+                name = name[9:]
+            return f"ext:{name}" if name and name[0] not in "?<" else None
+        if k == "mod":
+            return f"mod:{t[1]}"
+        return None
+
+    def _import_occurrences(self, occ: dict[str, list[list]]) -> None:
+        for path, f in self.facts.items():
+            seen: set[tuple[str, int]] = set()
+            for imp in f.get("imports", ()):
+                src = f"{path}::{imp['scope']}" if f"{path}::{imp['scope']}" in self.nodes else f"f:{path}"
+                keys: list[str] = []
+                if imp["k"] == "import":
+                    key = self.mi.resolve_absolute(imp["mod"], path)
+                    keys.append(f"mod:{key}" if key else f"ext:{imp['mod']}")
+                else:
+                    lvl = imp.get("lvl", 0)
+                    key = (self.mi.resolve_relative(imp["mod"], lvl, path) if lvl
+                           else self.mi.resolve_absolute(imp["mod"], path))
+                    if key:
+                        keys.append(f"mod:{key}")
+                        if imp["name"] != "*":
+                            try:
+                                t = self._module_attr(key, imp["name"])
+                            except RecursionError:
+                                t = None
+                            k2 = self.occ_key(t)
+                            if k2 and k2 != keys[0]:
+                                keys.append(k2)
+                    elif not lvl and imp["mod"]:
+                        keys.append(f"ext:{imp['mod']}")
+                        if imp["name"] != "*":
+                            keys.append(f"ext:{imp['mod']}.{imp['name']}")
+                for k in keys:
+                    if (k, imp["line"]) not in seen:          # `from m import a, b`: one line, one use of m
+                        seen.add((k, imp["line"]))
+                        occ[k].append([path, imp["line"], 0, "import", src])
+
+    def _decorator_edges(self, call_edges: dict) -> int:
+        n = 0
+        for path, f in self.facts.items():
+            for d in f.get("defs", ()):
+                decl = d.get("decl")
+                if not decl:
+                    continue
+                nid = f"{path}::{d['q']}"
+                ctx = self._ctx_for_scope(path, d["p"] or MODULE_SCOPE)   # decorators run in the enclosing scope
+                resolved = []
+                for expr, is_call, line in decl:
+                    try:
+                        t = self.resolve_call(expr, ctx)
+                    except RecursionError:
+                        t = None
+                    did = None
+                    if t and t[0] == "sym":
+                        did = t[1]
+                    elif t and t[0] == "ext":
+                        did = self._ext_node(t[1])
+                    resolved.append({"expr": expr, "call": bool(is_call), "line": line, "id": did})
+                    if did and did != nid:
+                        key = (did, nid, "decorates")
+                        e = call_edges.get(key)
+                        if e is None:
+                            e = call_edges[key] = CallEdge(did, nid, "decorates")
+                        e.sites.append((line, 0))
+                self.nodes[nid].info["decos"] = resolved
+                n += 1
+        return n
+
     def link(self) -> ProjectGraph:
         total = len(self.facts)
         self.progress("linking: symbols", 0, total)
@@ -416,6 +497,7 @@ class Linker:
         call_edges: dict[tuple[str, str, str], CallEdge] = {}
         sequences: dict[str, list[list]] = {}
         class_edges: dict[tuple[str, str, str], int] = defaultdict(int)
+        occ: dict[str, list[list]] = defaultdict(list)
         n_calls = n_resolved = 0
 
         for i, (path, f) in enumerate(self.facts.items()):
@@ -424,7 +506,8 @@ class Linker:
             for scope_key, sc in f.get("scopes", {}).items():
                 calls = sc.get("calls")
                 refs = sc.get("refs")
-                if not calls and not refs:
+                uses = sc.get("uses")
+                if not calls and not refs and not uses:
                     continue
                 d = self.defs[path].get(scope_key)
                 if d is not None and d["k"] == "class":
@@ -432,7 +515,7 @@ class Linker:
                 else:
                     src = f"{path}::{scope_key}"
                     if src not in self.nodes:
-                        continue
+                        src = f"f:{path}"                  # module scope without calls of its own
                 ctx = self._ctx_for_scope(path, scope_key)
                 owner_cls = ctx.cls
                 seq_rows = []
@@ -445,6 +528,11 @@ class Linker:
                     dst, code, ekind = self._call_target(t)
                     if code in ("p", "e", "b"):
                         n_resolved += 1
+                    k = self.occ_key(t)
+                    if k:
+                        occ[k].append([path, line, col, "call", src])
+                    if src.startswith("f:"):
+                        continue
                     seq_rows.append([seq, expr, dst, code, line, col, el, ec])
                     if dst is None:
                         continue
@@ -460,17 +548,28 @@ class Linker:
                             class_edges[(owner_cls, tgt_cls, "creates")] += 1
                 if seq_rows:
                     sequences[src] = seq_rows
+                for dotted, line, col, ukind in uses or ():
+                    try:
+                        t = self.resolve_call(dotted, ctx)
+                    except RecursionError:
+                        t = None
+                    k = self.occ_key(t)
+                    if k:
+                        occ[k].append([path, line, col, {"d": "decorator", "b": "base"}.get(ukind, "name"), src])
                 for expr, line, col in refs or ():
                     try:
                         t = self.resolve_call(expr, ctx)
                     except RecursionError:
                         t = None
-                    if t and t[0] == "sym" and t[1] != src:
+                    if t and t[0] == "sym" and t[1] != src and not src.startswith("f:"):
                         key = (src, t[1], "ref")
                         e = call_edges.get(key)
                         if e is None:
                             e = call_edges[key] = CallEdge(src, t[1], "ref")
                         e.sites.append((line, col))
+
+        # decorators: `@log_calls def ping` means ping = log_calls(ping) -> edge log_calls -decorates-> ping
+        n_decorated = self._decorator_edges(call_edges)
 
         # class relations: inheritance, composition (self.x = Foo()), annotated uses
         for cid, bases in self.class_bases.items():
@@ -495,6 +594,7 @@ class Linker:
                     if t and t[0] == "inst" and t[1] != cid:
                         class_edges[(cid, t[1], "uses")] += 1
 
+        self._import_occurrences(occ)
         module_edges, files = self._module_graph()
         stats = {
             "files_py": total, "classes": sum(1 for n in self.nodes.values() if n.kind == "class"),
@@ -503,10 +603,12 @@ class Linker:
             "parse_errors": sum(1 for fi in files.values() if fi.error),
             "loc": sum(fi.loc for fi in files.values()),
             "import_edges": len(module_edges),
+            "occurrences": sum(len(v) for v in occ.values()),
+            "decorated": n_decorated,
         }
         self.progress("linking: done", total, total)
         return ProjectGraph(self.pid, self.nodes, files, list(call_edges.values()), sequences,
-                            dict(class_edges), module_edges, stats)
+                            dict(class_edges), module_edges, stats, dict(occ))
 
     def _module_graph(self) -> tuple[dict, dict]:
         edges: dict[tuple[str, str], dict] = {}
@@ -554,7 +656,3 @@ class Linker:
             fi.ext_imports = sorted(ext)
             files[path] = fi
         return edges, files
-    def sample(self):
-        pass
-    
-

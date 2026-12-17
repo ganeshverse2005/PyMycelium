@@ -6,7 +6,7 @@ try { cytoscape.use(cytoscapeDagre); } catch { /* auto-registered */ }
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const KIND_VAR = { function: "--func", method: "--method", class: "--class", scope: "--scope", external: "--ext",
-  file: "--module", folder: "--folder", package: "--ext" };
+  file: "--module", folder: "--folder", package: "--ext", unresolved: "--ink-3" };
 
 function palette() {
   const p = {};
@@ -35,6 +35,9 @@ function styles(c, big, dense) {
       "border-color": c["--class"], "font-weight": 600, height: 30 } },
     { selector: "node[kind='external']", style: { shape: "round-rectangle", "background-color": c["--paper"],
       color: c["--ink-2"], "border-width": 1, "border-color": c["--ext"], "border-style": "dashed", height: 18, "font-size": 10 } },
+    { selector: "node[kind='unresolved']", style: { shape: "round-rectangle", "background-color": c["--paper"],
+      color: c["--ink-3"], "border-width": 1, "border-color": c["--ink-3"], "border-style": "dotted", height: 18, "font-size": 10,
+      "font-style": "italic" } },
     { selector: "node[kind='package']", style: { shape: "ellipse", "background-color": c["--paper"], color: c["--ink-2"],
       "border-width": 1.5, "border-color": c["--ext"], height: 26 } },
     { selector: "node[kind='file']", style: { shape: "rectangle", "background-color": c["--module"] } },
@@ -44,6 +47,8 @@ function styles(c, big, dense) {
     { selector: "node[?entry]", style: { "border-width": 3, "border-color": c["--func"] } },
     { selector: "node[?error]", style: { "border-width": 3, "border-color": c["--cycle"], "border-style": "dotted" } },
     { selector: "node[cycle >= 0]", style: { "border-width": 2.5, "border-color": c["--cycle"] } },
+    { selector: "node[?decorated]", style: { "border-width": 3, "border-style": "double", "border-color": c["--class"] } },
+    { selector: "node[ccycle >= 0], node[?icycle]", style: { "border-width": 2.5, "border-color": c["--cycle"], "border-style": "dashed" } },
     { selector: "node[?ghost]", style: { opacity: 0.42, "border-style": "dashed", "border-width": 1, "border-color": c["--ink-3"] } },
     { selector: "node[?root]", style: { "border-width": 4, "border-color": c["--ink"], height: 28, "font-size": 12.5, "font-weight": 700 } },
     ...denseRules,
@@ -68,6 +73,11 @@ function styles(c, big, dense) {
       "line-color": c["--ink-2"], "target-arrow-color": c["--ink-2"] } },
     { selector: "edge[kind='init']", style: { "line-style": "dashed", "line-color": c["--class"], "target-arrow-color": c["--class"] } },
     { selector: "edge[kind='ref']", style: { "line-style": "dotted", "target-arrow-shape": "vee" } },
+    { selector: "edge[kind='decorates']", style: { "line-style": "dashed", "line-dash-pattern": [2, 3], "line-color": c["--class"],
+      "target-arrow-color": c["--class"], "target-arrow-shape": "tee", label: "@", "font-size": 11, "font-weight": 700,
+      color: c["--class"], "text-background-color": c["--paper"], "text-background-opacity": 1, "text-background-padding": 1.5,
+      "min-zoomed-font-size": 7 } },
+    { selector: "edge[kind='unresolved']", style: { "line-style": "dotted", "line-color": c["--ink-3"], "target-arrow-color": c["--ink-3"] } },
     { selector: "edge[kind='inherits']", style: { "line-color": c["--class"], "target-arrow-color": c["--class"],
       "target-arrow-shape": "triangle", "target-arrow-fill": "hollow", "arrow-scale": 1.3, width: 2 } },
     { selector: "edge[kind='has']", style: { "source-arrow-shape": "diamond", "source-arrow-color": c["--method"],
@@ -83,6 +93,16 @@ function styles(c, big, dense) {
 
     { selector: ".faded", style: { opacity: 0.09, "text-opacity": 0 } },
     { selector: "edge.hot", style: { opacity: 1, width: (e) => e.data("lw") + 1.2, "z-index": 9 } },
+    // pinned highlight: what the clicked node calls (out) and what calls it (in)
+    { selector: "edge.hot-out", style: { opacity: 1, "line-color": c["--func"], "target-arrow-color": c["--func"],
+      width: (e) => e.data("lw") + 1.6, "z-index": 10 } },
+    { selector: "edge.hot-in", style: { opacity: 1, "line-color": c["--method"], "target-arrow-color": c["--method"],
+      width: (e) => e.data("lw") + 1.6, "z-index": 10 } },
+    { selector: "edge.hot-cyc", style: { opacity: 1, "line-color": c["--cycle"], "target-arrow-color": c["--cycle"],
+      width: (e) => e.data("lw") + 1.6, "z-index": 10 } },
+    { selector: "node.n-out", style: { "underlay-color": c["--func"], "underlay-opacity": 0.28, "underlay-padding": 5 } },
+    { selector: "node.n-in", style: { "underlay-color": c["--method"], "underlay-opacity": 0.28, "underlay-padding": 5 } },
+    { selector: "node.pin", style: { "underlay-color": c["--ink"], "underlay-opacity": 0.22, "underlay-padding": 7 } },
     { selector: "node:selected", style: { "border-width": 3.5, "border-color": c["--ink"], "overlay-opacity": 0 } },
     { selector: "edge:selected", style: { "line-color": c["--ink"], "target-arrow-color": c["--ink"], width: 3 } },
   ];
@@ -92,6 +112,7 @@ export class GraphView {
   constructor(el, tip, handlers) {
     this.el = el; this.tip = tip; this.h = handlers;
     this.cy = null; this.data = null; this.big = false;
+    this.pinned = null;        // { id, deep } while a clicked node's connections stay highlighted
   }
 
   _init(big, dense) {
@@ -103,10 +124,15 @@ export class GraphView {
       boxSelectionEnabled: false,
     });
     const cy = this.cy;
-    cy.on("tap", "node", (e) => this.h.onTap(e.target.data()));
+    this.pinned = null;
+    cy.on("tap", "node", (e) => {
+      const n = e.target;
+      if (!n.isParent()) this.pin(n.id(), !!(e.originalEvent?.shiftKey || e.originalEvent?.altKey));
+      this.h.onTap(n.data());
+    });
     cy.on("dbltap", "node", (e) => this.h.onDbl(e.target.data()));
     cy.on("tap", "edge", (e) => this.h.onEdge(e.target.data(), cy.getElementById(e.target.data("source")).data()));
-    cy.on("tap", (e) => { if (e.target === cy) this.h.onBlank(); });
+    cy.on("tap", (e) => { if (e.target === cy) { this.unpin(); this.h.onBlank(); } });
     cy.on("mouseover", "node", (e) => this._hover(e, true));
     cy.on("mouseout", "node", (e) => this._hover(e, false));
     cy.on("mouseover", "edge", (e) => this._edgeTip(e));
@@ -128,7 +154,7 @@ export class GraphView {
       const label = n.cls && !insideClassBox ? `${n.cls}.${n.label}` : n.label;
       const agg = n.agg ? ` (${n.agg})` : "";
       const text = label + agg;
-      els.push({ group: "nodes", data: { ...n, label: text, w: Math.min(260, Math.max(38, text.length * 7.1 + 20)),
+      els.push({ group: "nodes", data: { ...n, label: text, decorated: !!n.decos?.length, w: Math.min(260, Math.max(38, text.length * 7.1 + 20)),
         sz: 9 + 4 * Math.log2(1 + (n.in || n.agg || n.py || 0)), cycle: n.cycle ?? -1 } });
     }
     const sorted = [...edges].sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : (a.order?.[0] ?? 1e9) - (b.order?.[0] ?? 1e9)));
@@ -184,23 +210,73 @@ export class GraphView {
     const node = e.target;
     if (on) {
       this._tipNode(node.data(), e.originalEvent);
-      if (this.cy.elements().length < 5000 && !node.isParent()) {
-        const hood = node.closedNeighborhood().union(node.ancestors());
-        this.cy.batch(() => {
-          this.cy.elements().not(hood).not(hood.ancestors()).addClass("faded");
-          node.connectedEdges().addClass("hot");
-        });
-      }
+      if (this.cy.elements().length < 5000 && !node.isParent()) this._highlight(node, false, true);
     } else {
       this.tip.hidden = true;
-      this.cy.batch(() => { this.cy.elements().removeClass("faded hot"); });
+      this._restore();
     }
+  }
+
+  /** Light up a node's connections and fade the rest. deep: follow calls transitively. */
+  _highlight(node, deep, hover = false) {
+    const cy = this.cy;
+    const out = deep ? node.successors() : node.outgoers();
+    const inc = deep ? node.predecessors() : node.incomers();
+    const keep = node.union(out).union(inc);
+    cy.batch(() => {
+      cy.elements().removeClass("faded hot hot-out hot-in hot-cyc n-out n-in pin");
+      cy.elements().not(keep).not(keep.ancestors()).addClass("faded");
+      out.edges().addClass("hot-out"); out.nodes().addClass("n-out");
+      inc.edges().addClass("hot-in"); inc.nodes().addClass("n-in");
+      if (!hover) node.addClass("pin");
+    });
+  }
+
+  _restore() {
+    if (this.pinned?.set) { const s = this.pinned.set; this.pinned = null; this.pinSet(s); this.cy.stop(); return; }
+    const p = this.pinned && this.cy.getElementById(this.pinned.id);
+    if (p && p.nonempty()) this._highlight(p, this.pinned.deep);
+    else this.cy.batch(() => { this.cy.elements().removeClass("faded hot hot-out hot-in hot-cyc n-out n-in pin"); });
+  }
+
+  /** Keep a node's connections highlighted until the background is clicked (or unpin()). */
+  pin(id, deep = false) {
+    if (!this.cy || this.cy.elements().length >= 8000) return;
+    const n = this.cy.getElementById(id);
+    if (n.empty()) return;
+    this.pinned = { id, deep };
+    this._highlight(n, deep);
+  }
+
+  /** Pin a whole set (for example the members of a cycle): those nodes and the edges between them. */
+  pinSet(ids) {
+    if (!this.cy) return 0;
+    const nodes = this.cy.collection(ids.map((id) => this.cy.getElementById(id)).filter((n) => n.nonempty()));
+    if (nodes.empty()) return 0;
+    const edges = nodes.edgesWith(nodes);
+    const keep = nodes.union(edges);
+    this.pinned = { set: ids };
+    this.cy.batch(() => {
+      this.cy.elements().removeClass("faded hot hot-out hot-in hot-cyc n-out n-in pin");
+      this.cy.elements().not(keep).not(keep.ancestors()).addClass("faded");
+      nodes.addClass("pin"); edges.addClass("hot-cyc");
+    });
+    this.cy.animate({ fit: { eles: nodes, padding: 120 } }, { duration: 300, complete: () => {
+      if (this.cy.zoom() > 1.6) this.cy.zoom({ level: 1.6, renderedPosition: { x: this.cy.width() / 2, y: this.cy.height() / 2 } });
+    } });
+    return nodes.length;
+  }
+
+  unpin() {
+    this.pinned = null;
+    this.cy?.batch(() => { this.cy.elements().removeClass("faded hot hot-out hot-in hot-cyc n-out n-in pin"); });
   }
 
   _tipNode(d, ev) {
     const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
     const kinds = { function: "Function", method: "Method", class: "Class", scope: "Module-level code", external: d.builtin ? "Built-in" : "Library",
-      file: "Module", folder: "Folder", package: "External package", group: "File", classgroup: "Class" };
+      file: "Module", folder: "Folder", package: "External package", group: "File", classgroup: "Class",
+      unresolved: "Call PyMycelium could not resolve" };
     let html = `<b>${esc(d.cls && d.kind === "method" ? d.cls + "." : "")}${esc(d.label)}</b> <span class="k">${kinds[d.kind] || esc(d.kind)}${d.async ? ", async" : ""}${d.ghost ? ", outside this view" : ""}</span>`;
     if (d.fqn && d.kind !== "folder") html += `<div class="p">${esc(d.fqn)}</div>`;
     if (d.path) html += `<div class="p">${esc(d.path)}${d.line > 1 ? ":" + d.line : ""}</div>`;
@@ -213,8 +289,11 @@ export class GraphView {
     if (d.py != null) bits.push(`${d.py} Python files`);
     if (d.methods != null) bits.push(`${d.methods} methods`);
     if (d.bases?.length) bits.push(`inherits ${d.bases.join(", ")}`);
+    if (d.decos?.length) bits.push(`decorated with ${d.decos.join(" ")}`);
     if (d.agg) bits.push(`${d.agg} symbols collapsed`);
     if (d.cycle >= 0) bits.push("part of an import cycle");
+    if (d.ccycle >= 0) bits.push("part of a call cycle (mutual recursion)");
+    if (d.icycle) bits.push("part of an inheritance cycle");
     if (d.error) bits.push(`parse error: ${d.error}`);
     if (bits.length) html += `<div>${esc(bits.join(" · "))}</div>`;
     if (d.doc) html += `<div class="doc">${esc(d.doc)}</div>`;
@@ -230,14 +309,15 @@ export class GraphView {
     const d = e.target.data();
     const s = esc(this.cy.getElementById(d.source).data("label")), t = esc(this.cy.getElementById(d.target).data("label"));
     const what = { call: "calls", init: "creates", ref: "passes as callback", inherits: "inherits from", has: "has a", creates: "creates",
-      uses: "uses", import: "imports", dep: "depends on", calls: "calls into", extimport: "imports", classdep: "depends on" }[d.kind] || esc(d.kind);
+      uses: "uses", import: "imports", dep: "depends on", calls: "calls into", extimport: "imports", classdep: "depends on",
+      unresolved: "calls (unresolved)", decorates: "decorates" }[d.kind] || esc(d.kind);
     let html = `<b>${s}</b> ${what} <b>${t}</b>`;
     if (d.order?.length) html += `<div>Call order: ${d.order.join(", ")}</div>`;
     if (d.sites?.length) html += `<div class="k">Line${d.sites.length > 1 ? "s" : ""} ${d.sites.slice(0, 8).map((x) => x[0]).join(", ")} · click to jump</div>`;
     if (d.names?.length) html += `<div class="p">${esc(d.names.join(", "))}</div>`;
     if (d.w > 1) html += `<div class="k">weight ${d.w}</div>`;
     if (d.lazy) html += `<div class="k">Imported inside a function (lazy)</div>`;
-    if (d.cycle) html += `<div class="k">Part of an import cycle</div>`;
+    if (d.cycle) html += `<div class="k">${d.kind === "import" || d.kind === "dep" ? "Part of an import cycle" : d.kind === "inherits" ? "Part of an inheritance cycle" : "Part of a call cycle"}</div>`;
     this.tip.innerHTML = html;
     this.tip.hidden = false;
     this._moveTip(e.originalEvent);

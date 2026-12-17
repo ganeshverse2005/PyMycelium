@@ -11,6 +11,8 @@ Facts produced
            parameter annotations, function references passed as callbacks
 * imports  every import with the scope it occurs in (function-level lazy imports included)
 * attrs    instance/class attribute "types" per class (``self.x = Foo()``, dataclass fields)
+* uses     every other reference to a name or dotted name (``os.sep``, ``x = helper``, ``@cache``,
+           ``class A(Base)``): the raw material of the occurrence index ("where is os used?")
 
 Call ordering
 -------------
@@ -35,7 +37,7 @@ import sys
 import tokenize
 import zlib
 
-EXTRACTOR_VERSION = 5
+EXTRACTOR_VERSION = 8        # 6: param types from defaults; 7: name uses; 8: decorator details
 MODULE_SCOPE = "<module>"
 
 _WRAPPER_TYPES = {"Optional", "Annotated", "ClassVar", "Final", "Required", "NotRequired",
@@ -151,9 +153,19 @@ def _docline(node) -> str | None:
     return first[:240]
 
 
+def _decorator_list(node) -> list[list]:
+    """[[expr, is_factory_call, line], ...] innermost decorator last, as written."""
+    out = []
+    for d in node.decorator_list:
+        is_call = isinstance(d, ast.Call)
+        out.append([expr_str(d.func if is_call else d), is_call, d.lineno])
+    return out
+
+
 # --------------------------------------------------------------------------- extractor
 class _Scope:
-    __slots__ = ("key", "kind", "calls", "vars", "params", "refs", "first", "cls", "method_kind", "seq")
+    __slots__ = ("key", "kind", "calls", "vars", "params", "refs", "first", "cls", "method_kind", "seq",
+                 "uses", "stores", "args")
 
     def __init__(self, key: str, kind: str, cls: str | None = None):
         self.key = key
@@ -166,6 +178,9 @@ class _Scope:
         self.cls = cls
         self.method_kind: str | None = None
         self.seq = 0
+        self.uses: list[list] = []          # [dotted, line, col, kind]  kind: n name, d decorator, b base
+        self.stores: set[str] = set()       # names assigned in this scope (locals)
+        self.args: set[str] = set()
 
     def dump(self) -> dict:
         d: dict = {"calls": self.calls}
@@ -181,7 +196,24 @@ class _Scope:
             d["cls"] = self.cls
         if self.method_kind:
             d["mk"] = self.method_kind
+        uses = self._own_uses()
+        if uses:
+            d["uses"] = uses
         return d
+
+    def _own_uses(self) -> list[list]:
+        """Drop references to this function's own locals and parameters: `x` in `x + 1` says
+        nothing about the project. Module and class scopes keep everything."""
+        if self.kind != "function":
+            return self.uses
+        local = self.stores | self.args
+        out = []
+        for u in self.uses:
+            root = u[0].split(".", 1)[0]
+            if root in local and u[3] == "n":
+                continue
+            out.append(u)
+        return out
 
 
 class _Extractor:
@@ -192,6 +224,7 @@ class _Extractor:
         self.scopes: dict[str, _Scope] = {}
         self._quals: set[str] = set()
         self.entry = False
+        self._use_kind = "n"
 
     # ---- scope helpers
     def _new_qual(self, parent: str, name: str) -> str:
@@ -261,9 +294,35 @@ class _Extractor:
                 self.imports.append({"k": "from", "mod": node.module or "", "lvl": node.level,
                                      "name": a.name, "as": a.asname, "line": node.lineno,
                                      "scope": scope.key})
+        elif t is ast.Name:
+            if isinstance(node.ctx, ast.Load):
+                self._use(node.id, node, scope)
+            else:
+                scope.stores.add(node.id)
+        elif t is ast.Attribute and isinstance(node.ctx, ast.Load):
+            dotted = expr_str(node)
+            if dotted and dotted[0] not in "?<" and "()" not in dotted:
+                self._use(dotted, node, scope)          # os.path.sep: one use of the whole chain
+            else:
+                self.walk(node.value, scope, prefix)
+        elif t in (ast.For, ast.AsyncFor, ast.comprehension):
+            for child in ast.iter_child_nodes(node):
+                self.walk(child, scope, prefix)
+        elif t is ast.arg:
+            scope.args.add(node.arg)
+        elif t in (ast.Global, ast.Nonlocal):
+            pass
         else:
             for child in ast.iter_child_nodes(node):
                 self.walk(child, scope, prefix)
+
+    def _use(self, dotted: str, node: ast.AST, scope: _Scope) -> None:
+        root = dotted.split(".", 1)[0]
+        if root in ("self", "cls") or root == scope.first or root in ("True", "False", "None", "__name__"):
+            return
+        if dotted.count(".") > 3:                      # a.b.c.d.e -> a.b.c.d (enough to resolve)
+            dotted = ".".join(dotted.split(".")[:4])
+        scope.uses.append([dotted, node.lineno, node.col_offset, self._use_kind])
 
     def _bind_target(self, tgt: ast.AST, vt: str, scope: _Scope) -> None:
         if isinstance(tgt, ast.Name):
@@ -278,9 +337,14 @@ class _Extractor:
 
     def _call(self, node: ast.Call, scope: _Scope, prefix: str) -> None:
         f = node.func
-        # evaluate the callee's inner expression first (chained calls, subscripts...)
+        # evaluate the callee's inner expression first (chained calls, subscripts...). The dotted
+        # name itself (os.path in os.path.join(...)) is recorded by the call, not as a separate use.
         if isinstance(f, ast.Attribute):
-            self.walk(f.value, scope, prefix)
+            inner = f.value
+            while isinstance(inner, ast.Attribute):
+                inner = inner.value
+            if not isinstance(inner, ast.Name):
+                self.walk(inner, scope, prefix)
         elif not isinstance(f, ast.Name):
             self.walk(f, scope, prefix)
         for a in node.args:
@@ -306,14 +370,17 @@ class _Extractor:
 
     def _funcdef(self, node, scope: _Scope, prefix: str) -> None:
         # decorators and defaults run in the enclosing scope, at definition time
+        self._use_kind = "d"
         for d in node.decorator_list:
             self.walk(d, scope, prefix)
+        self._use_kind = "n"
         for d in list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]:
             self.walk(d, scope, prefix)
 
         qual = self._new_qual(prefix, node.name)
         in_class = scope.kind == "class"
         decos = [expr_str(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list]
+        decl = _decorator_list(node)
         a = node.args
         all_args = [*a.posonlyargs, *a.args]
         params = [x.arg for x in all_args]
@@ -337,11 +404,12 @@ class _Extractor:
             "q": qual, "n": node.name, "k": "method" if in_class else "function",
             "p": prefix, "l": node.lineno, "e": getattr(node, "end_lineno", node.lineno) or node.lineno,
             "c": node.col_offset, "dec": decos, "async": isinstance(node, ast.AsyncFunctionDef),
-            "args": params, "ret": annot_expr(node.returns), "doc": _docline(node), "mk": mk,
+            "args": params, "ret": annot_expr(node.returns), "doc": _docline(node), "mk": mk, "decl": decl,
         })
 
         fs = _Scope(qual, "function", cls=scope.key if in_class else scope.cls if scope.kind == "function" else None)
         fs.method_kind = mk
+        fs.args = {p.lstrip("*") for p in params}
         if in_class and all_args and mk != "static":
             fs.first = all_args[0].arg
         elif scope.kind == "function" and scope.first:
@@ -351,15 +419,26 @@ class _Extractor:
             ann = annot_expr(x.annotation)
             if ann:
                 fs.params[x.arg] = f"i:{ann}"
+        # unannotated parameters with a literal default: `def f(sep=",")` -> sep is a str
+        pos_defaults = dict(zip([x.arg for x in all_args][len(all_args) - len(a.defaults):], a.defaults))
+        kw_defaults = {x.arg: d for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None}
+        for name, default in {**pos_defaults, **kw_defaults}.items():
+            if name not in fs.params:
+                vt = _value_type(default)
+                if vt and vt.startswith("i:<"):
+                    fs.params[name] = vt
         self.scopes[qual] = fs
         for stmt in node.body:
             self.walk(stmt, fs, qual)
 
     def _classdef(self, node: ast.ClassDef, scope: _Scope, prefix: str) -> None:
+        self._use_kind = "d"
         for d in node.decorator_list:
             self.walk(d, scope, prefix)
+        self._use_kind = "b"
         for b in node.bases:
             self.walk(b, scope, prefix)
+        self._use_kind = "n"
         for kw in node.keywords:
             self.walk(kw.value, scope, prefix)
         qual = self._new_qual(prefix, node.name)
@@ -369,7 +448,7 @@ class _Extractor:
             "e": getattr(node, "end_lineno", node.lineno) or node.lineno, "c": node.col_offset,
             "bases": [expr_str(b) for b in node.bases],
             "dec": [expr_str(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list],
-            "meta": meta, "doc": _docline(node),
+            "meta": meta, "doc": _docline(node), "decl": _decorator_list(node),
         })
         cs = _Scope(qual, "class", cls=qual)
         self.scopes[qual] = cs

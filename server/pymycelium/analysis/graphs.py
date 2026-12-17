@@ -21,12 +21,15 @@ semantically instead of rendering 50k nodes.
 """
 from __future__ import annotations
 
+import builtins as _builtins
 import hashlib
 import posixpath
 from collections import OrderedDict, defaultdict, deque
 from threading import Lock
 
 from .model import ProjectGraph
+
+_BUILTIN_NAMES = set(dir(_builtins))
 
 try:
     import orjson
@@ -120,7 +123,7 @@ class ProjectView:
         for e in g.call_edges:
             self.out_calls[e.src].append(e)
             self.in_calls[e.dst].append(e)
-        self.fan_in = {k: len(v) for k, v in self.in_calls.items()}
+        self.fan_in = {k: sum(1 for e in v if e.kind != "decorates") for k, v in self.in_calls.items()}
         self.class_out: dict[str, list] = defaultdict(list)
         self.class_in: dict[str, list] = defaultdict(list)
         for (a, b, k), c in g.class_edges.items():
@@ -148,6 +151,280 @@ class ProjectView:
 
         self._search = [(n.name.lower(), n.fqn.lower(), nid) for nid, n in g.nodes.items()
                         if n.kind in ("class", "function", "method")]
+        self._build_usage_index()
+        self._find_cycles()
+
+    # ================================================================== anomalies
+    def _find_cycles(self) -> None:
+        """Strongly connected components of the call graph and of the inheritance graph."""
+        g = self.g
+        call_adj: dict[str, set[str]] = defaultdict(set)
+        self.self_recursive: list[str] = []
+        for e in g.call_edges:
+            if e.kind not in ("call", "init"):
+                continue
+            a, b = e.src, e.dst
+            if g.nodes[b].kind == "external" or g.nodes[a].kind == "external":
+                continue
+            if a == b:
+                self.self_recursive.append(a)
+            else:
+                call_adj[a].add(b)
+        self.call_cycles = sorted(_tarjan_scc(call_adj), key=len, reverse=True)
+        self.call_cycle_of = {n: i for i, comp in enumerate(self.call_cycles) for n in comp}
+        inh: dict[str, set[str]] = defaultdict(set)
+        self.self_inherit: list[str] = []
+        for (a, b, k) in g.class_edges:
+            if k == "inherits" and g.nodes.get(b) is not None and g.nodes[b].kind == "class":
+                if a == b:
+                    self.self_inherit.append(a)
+                else:
+                    inh[a].add(b)
+        self.inherit_cycles = sorted(_tarjan_scc(inh), key=len, reverse=True)
+        self.inherit_cycle_of = {n: i for i, comp in enumerate(self.inherit_cycles) for n in comp}
+
+    def anomalies(self, scope: str = "global") -> dict:
+        """Things that are usually mistakes, or at least worth a second look."""
+        g = self.g
+        ins = lambda nid: scope == "global" or _in_scope(g.nodes[nid].path, scope)        # noqa: E731
+        meta = lambda nid: self._usage_meta(nid)                                          # noqa: E731
+
+        def cycle_entry(comp: list[str]) -> dict:
+            # order the members along the cycle so the UI can print a -> b -> c -> a
+            comp_set = set(comp)
+            start = min(comp, key=lambda n: (g.nodes[n].path, g.nodes[n].line))
+            order, cur, seen = [start], start, {start}
+            while True:
+                nxt = next((e.dst for e in self.out_calls.get(cur, ()) if e.dst in comp_set and e.dst not in seen
+                            and e.kind in ("call", "init")), None)
+                if nxt is None:
+                    break
+                order.append(nxt); seen.add(nxt); cur = nxt
+            order += [n for n in comp if n not in seen]
+            return {"size": len(comp), "nodes": [meta(n) for n in order[:40]],
+                    "files": sorted({g.nodes[n].path for n in comp})[:20]}
+
+        call_cycles = [cycle_entry(c) for c in self.call_cycles if any(ins(n) for n in c)]
+        recursive = [meta(n) for n in self.self_recursive if ins(n)]
+        inherit_cycles = [{"size": len(c), "nodes": [meta(n) for n in c[:40]]} for c in self.inherit_cycles if any(ins(n) for n in c)]
+        inherit_cycles += [{"size": 1, "nodes": [meta(n)]} for n in self.self_inherit if ins(n)]
+        import_cycles = [{"size": len(c), "files": c[:40]} for c in self.cycles
+                         if any(scope == "global" or _in_scope(p, scope) for p in c)]
+        redefined = []
+        for nid, n in g.nodes.items():
+            if "#" in n.qual and n.kind in ("function", "method", "class") and ins(nid) \
+                    and not n.info.get("dec") and n.info.get("mk") != "property":
+                first = nid.split("#", 1)[0]
+                if first in g.nodes:
+                    m = meta(nid)
+                    m["first_line"] = g.nodes[first].line
+                    redefined.append(m)
+        unresolved_bases = []
+        for nid, n in g.nodes.items():
+            if n.kind == "class" and ins(nid):
+                known = {g.nodes[b].name for b, k, _ in self.class_out.get(nid, ()) if k == "inherits" and b in g.nodes}
+                for b in n.info.get("bases", ()):
+                    short = b.rsplit(".", 1)[-1]
+                    if b not in ("object", "?") and short not in known and "(" not in b:
+                        unresolved_bases.append({**meta(nid), "base": b})
+        errors = [{"path": f.path, **f.error} for f in g.files.values() if f.error
+                  and (scope == "global" or _in_scope(f.path, scope))]
+        out = {
+            "call_cycles": call_cycles[:100], "recursive": recursive[:200], "inheritance_cycles": inherit_cycles[:50],
+            "import_cycles": import_cycles[:50], "redefined": redefined[:200], "unresolved_bases": unresolved_bases[:200],
+            "parse_errors": errors[:200],
+        }
+        out["counts"] = {k: (len(v) if k != "call_cycles" else len(call_cycles)) for k, v in out.items()}
+        return out
+
+    # ================================================================== usages (occurrence index)
+    _KIND_ORDER = ("call", "ref", "name", "decorator", "base", "import")
+
+    def _build_usage_index(self) -> None:
+        """Group raw occurrences into searchable entries. External names also roll up into their
+        packages and sub-modules, so 'os' counts os.getcwd(), os.path.join(), os.sep and `import os`."""
+        self.occ = self.g.occ
+        self.ext_prefixes: dict[str, list[str]] = defaultdict(list)    # "os.path" -> ["ext:os.path.join", ...]
+        for key in self.occ:
+            if key.startswith("ext:"):
+                parts = key[4:].split(".")
+                for i in range(1, len(parts) + 1):
+                    self.ext_prefixes[".".join(parts[:i])].append(key)
+
+    def _usage_meta(self, key: str) -> dict:
+        g = self.g
+        if key.startswith("pkg:"):
+            name = key[4:]
+            return {"key": key, "label": name, "kind": "package" if "." not in name else "external", "fqn": name}
+        if key.startswith("ext:"):
+            name = key[4:]
+            return {"key": key, "label": name, "kind": "external", "fqn": name}
+        if key.startswith("mod:"):
+            path = key[4:]
+            fi = g.files.get(path)
+            return {"key": key, "label": fi.module if fi else path, "kind": "file" if path.endswith(".py") else "folder",
+                    "fqn": fi.module if fi else path, "path": path}
+        n = g.nodes.get(key)
+        if n is None:
+            return {"key": key, "label": key, "kind": "unknown", "fqn": key}
+        label = f"{g.nodes[n.parent].name}.{n.name}" if n.kind == "method" and n.parent else n.name
+        return {"key": key, "label": label, "kind": n.kind, "fqn": n.fqn, "path": n.path, "line": n.line, "id": key}
+
+    def _occ_rows(self, key: str, scope: str = "global") -> list[tuple[str, list]]:
+        """-> [(specific key, occurrence row), ...] for a key or a package roll-up."""
+        keys = self.ext_prefixes.get(key[4:], []) if key.startswith("pkg:") else [key]
+        out = []
+        for k in keys:
+            for row in self.occ.get(k, ()):
+                if scope == "global" or _in_scope(row[0], scope):
+                    out.append((k, row))
+        return out
+
+    def _usage_entry(self, key: str, scope: str = "global") -> dict:
+        rows = self._occ_rows(key, scope)
+        by_kind: dict[str, int] = defaultdict(int)
+        files = set()
+        for _, r in rows:
+            by_kind[r[3]] += 1
+            files.add(r[0])
+        d = self._usage_meta(key)
+        d.update(total=len(rows), files=len(files), by_kind=dict(by_kind))
+        return d
+
+    def usage_search(self, q: str, scope: str = "global", limit: int = 30) -> list[dict]:
+        """Find symbols, modules and packages by name and say how often each is used."""
+        q = q.strip().lower()
+        if not q:
+            return []
+        cands: list[tuple[int, str]] = []
+        for prefix in self.ext_prefixes:                      # packages and dotted external names
+            low = prefix.lower()
+            last = low.rsplit(".", 1)[-1]
+            if low == q or last == q:
+                cands.append((0 if "." not in prefix else 1, f"pkg:{prefix}"))
+            elif low.startswith(q) or last.startswith(q):
+                cands.append((3, f"pkg:{prefix}"))
+        for name, fqn, nid in self._search:
+            if name == q:
+                cands.append((0, nid))
+            elif name.startswith(q):
+                cands.append((2, nid))
+            elif q in name:
+                cands.append((4, nid))
+        for path, fi in self.g.files.items():
+            mod_last = fi.module.rsplit(".", 1)[-1].lower()
+            if mod_last == q or fi.module.lower() == q:
+                cands.append((1, f"mod:{path}"))
+            elif q in path.lower():
+                cands.append((5, f"mod:{path}"))
+        seen, out = set(), []
+        scored = []
+        for rank, key in cands:
+            if key in seen:
+                continue
+            seen.add(key)
+            e = self._usage_entry(key, scope)
+            if e["total"] == 0 and rank > 0:
+                continue
+            scored.append((rank, -e["total"], e["label"], e))
+        scored.sort(key=lambda x: x[:3])
+        for *_, e in scored[:limit]:
+            out.append(e)
+        return out
+
+    def usages(self, key: str, scope: str = "global", limit: int = 5000) -> dict:
+        """Every occurrence of a key (or of everything in a package), grouped by file."""
+        g = self.g
+        rows = self._occ_rows(key, scope)
+        per_file: dict[str, list[dict]] = defaultdict(list)
+        for k, (path, line, col, kind, src) in rows[:limit]:
+            sn = g.nodes.get(src)
+            if sn is not None:
+                where = f"{g.nodes[sn.parent].name}.{sn.name}" if sn.kind == "method" and sn.parent else (
+                    "module level" if sn.kind == "scope" else sn.name)
+            else:
+                where = "module level"
+            per_file[path].append({"line": line, "col": col, "kind": kind, "src": src if sn else None,
+                                   "where": where, "name": k[4:] if k.startswith(("ext:", "mod:")) else self._usage_meta(k)["label"]})
+        files = [{"path": p, "count": len(items), "items": sorted(items, key=lambda x: (x["line"], x["col"]))}
+                 for p, items in per_file.items()]
+        files.sort(key=lambda f: (-f["count"], f["path"]))
+        entry = self._usage_entry(key, scope)
+        entry["file_list"] = files
+        entry["truncated"] = len(rows) > limit
+        if key.startswith("pkg:"):                              # break a package down by member
+            members: dict[str, int] = defaultdict(int)
+            for k, _ in rows:
+                members[k[4:]] += 1
+            entry["members"] = sorted(members.items(), key=lambda x: -x[1])[:60]
+        return entry
+
+    def usage_stats(self, scope: str = "global", limit: int = 25) -> dict:
+        """Project-wide leaderboard: most used packages, modules, functions, classes, decorators."""
+        g = self.g
+        pkg: dict[str, int] = defaultdict(int)
+        ext_names: dict[str, int] = defaultdict(int)
+        mods: dict[str, int] = defaultdict(int)
+        funcs: dict[str, int] = defaultdict(int)
+        classes: dict[str, int] = defaultdict(int)
+        decos: dict[str, int] = defaultdict(int)
+        builtin: dict[str, int] = defaultdict(int)
+        per_file: dict[str, int] = defaultdict(int)
+        kinds: dict[str, int] = defaultdict(int)
+        for key, rows in self.occ.items():
+            rows = [r for r in rows if scope == "global" or _in_scope(r[0], scope)]
+            if not rows:
+                continue
+            n = len(rows)
+            for r in rows:
+                kinds[r[3]] += 1
+                per_file[r[0]] += 1
+            ndeco = sum(1 for r in rows if r[3] == "decorator")
+            if ndeco:
+                decos[key] += ndeco
+            if key.startswith("ext:"):
+                root = key[4:].split(".", 1)[0]
+                if root in _BUILTIN_NAMES:
+                    builtin[key] += n             # print, len, str.join...: not a package
+                    continue
+                pkg[root] += n
+                if "." in key[4:]:
+                    ext_names[key] += n
+            elif key.startswith("mod:"):
+                mods[key] += n
+            else:
+                node = g.nodes.get(key)
+                if node is None:
+                    continue
+                if node.kind == "class":
+                    classes[key] += n
+                elif node.kind in ("function", "method"):
+                    funcs[key] += n
+
+        def top(d: dict[str, int], kind: str | None = None) -> list[dict]:
+            out = []
+            for key, c in sorted(d.items(), key=lambda x: -x[1])[:limit]:
+                m = self._usage_meta(key) if kind is None else {"key": f"pkg:{key}", "label": key, "kind": kind, "fqn": key}
+                m["total"] = c
+                out.append(m)
+            return out
+
+        unused = []
+        for nid, n in g.nodes.items():
+            if n.kind in ("function", "method") and n.path and (scope == "global" or _in_scope(n.path, scope)) \
+                    and not self.occ.get(nid) and not self.in_calls.get(nid) and not n.name.startswith("__") \
+                    and n.name not in ("main", "setUp", "tearDown") and not n.name.startswith("test"):
+                if n.info.get("dec"):
+                    continue                        # decorated: probably registered somewhere (routes, CLI...)
+                unused.append(self._usage_meta(nid))
+        unused.sort(key=lambda m: (m.get("path", ""), m.get("line", 0)))
+        return {
+            "totals": dict(kinds), "occurrences": sum(kinds.values()),
+            "packages": top(pkg, "package"), "external": top(ext_names), "modules": top(mods),
+            "functions": top(funcs), "classes": top(classes), "decorators": top(decos), "builtins": top(builtin),
+            "files": [{"path": p, "total": c} for p, c in sorted(per_file.items(), key=lambda x: -x[1])[:limit]],
+            "unused": unused[:200], "unused_total": len(unused),
+        }
 
     # ================================================================== tree
     def _build_tree(self, entries) -> None:
@@ -217,10 +494,17 @@ class ProjectView:
             d["async"] = True
         if n.info.get("builtin"):
             d["builtin"] = True
+        if n.info.get("decos"):
+            d["decos"] = [("@" + x["expr"] + ("(…)" if x["call"] else "")) for x in n.info["decos"]]
         if ghost:
             d["ghost"] = True
         if parent:
             d["parent"] = parent
+        cc = getattr(self, "call_cycle_of", {}).get(nid)
+        if cc is not None:
+            d["ccycle"] = cc
+        if nid in getattr(self, "inherit_cycle_of", {}) or nid in getattr(self, "self_inherit", ()):
+            d["icycle"] = True
         return d
 
     def _file_node(self, path: str, ghost=False, parent=None, agg: int | None = None) -> dict:
@@ -273,7 +557,7 @@ class ProjectView:
 
     # ================================================================== calls view
     def calls_view(self, scope: str, ext: bool, builtins: bool, context: bool, isolated: bool,
-                   group: str, max_nodes: int) -> dict:
+                   group: str, max_nodes: int, unresolved: bool = False, decorators: bool = True) -> dict:
         g = self.g
         core = [nid for nid, n in g.nodes.items()
                 if n.kind in ("function", "method", "scope", "class") and n.path and _in_scope(n.path, scope)
@@ -300,19 +584,51 @@ class ProjectView:
 
         for nid in core_set:
             for e in self.out_calls.get(nid, ()):
+                if e.kind == "decorates" and not decorators:
+                    continue
                 if not accept(e.dst):
                     continue
                 if e.dst not in core_set:
                     ghosts.add(e.dst)
                 edges.append({"id": f"{e.src}>{e.dst}>{e.kind}", "source": e.src, "target": e.dst,
                               "kind": e.kind, "seqs": list(e.seqs), "sites": e.sites[:20], "w": max(1, len(e.sites))})
+            if decorators:
+                for e in self.in_calls.get(nid, ()):
+                    # decorators defined elsewhere (or in a library): draw them next to what they wrap
+                    if e.kind == "decorates" and e.src not in core_set and accept(e.src):
+                        ghosts.add(e.src)
+                        edges.append({"id": f"{e.src}>{e.dst}>decorates", "source": e.src, "target": e.dst,
+                                      "kind": "decorates", "sites": e.sites[:20], "w": 1})
             if context:
                 for e in self.in_calls.get(nid, ()):
-                    if e.src not in core_set and e.kind != "ref":
+                    if e.src not in core_set and e.kind not in ("ref", "decorates"):
                         ghosts.add(e.src)
                         edges.append({"id": f"{e.src}>{e.dst}>{e.kind}", "source": e.src, "target": e.dst,
                                       "kind": e.kind, "seqs": list(e.seqs), "sites": e.sites[:20],
                                       "w": max(1, len(e.sites)), "incoming": True})
+
+        unres_nodes: dict[str, dict] = {}
+        if unresolved:
+            # calls the linker could not resolve (dynamic receivers, unannotated parameters...):
+            # one placeholder node per source and expression, so `url.strip()` is visible too
+            for nid in core_set:
+                per: dict[str, dict] = {}
+                for s_, expr, dst, code, line, col, _el, _ec in g.sequences.get(nid, ()):
+                    if code != "u":
+                        continue
+                    label = expr.replace("()", "") or "?"
+                    uid = f"u:{nid}>{label}"
+                    e = per.get(uid)
+                    if e is None:
+                        e = per[uid] = {"id": f"{nid}>{uid}>call", "source": nid, "target": uid, "kind": "unresolved",
+                                        "seqs": [], "sites": [], "w": 0}
+                        unres_nodes[uid] = {"id": uid, "label": label, "kind": "unresolved", "path": "", "line": 0,
+                                            "fqn": f"{label}  (not resolved)", "loc": 0, "in": 1, "out": 0}
+                    e["seqs"].append(s_)
+                    if len(e["sites"]) < 20:
+                        e["sites"].append((line, col))
+                    e["w"] += 1
+                edges.extend(per.values())
 
         if group == "auto":
             group = "class" if scope.startswith("file:") else ("file" if len(core_set) <= 350 else "none")
@@ -335,9 +651,14 @@ class ProjectView:
         for nid in ghosts:
             if nid not in nodes:
                 nodes[nid] = self._node(nid, ghost=g.nodes[nid].kind != "external")
+        nodes.update(unres_nodes)
         self._number([e for e in edges if not e.get("incoming")])
         for e in edges:
             e.pop("seqs", None)
+            ca, cb = self.call_cycle_of.get(e["source"]), self.call_cycle_of.get(e["target"])
+            if (ca is not None and ca == cb and e["kind"] in ("call", "init")) or \
+                    (e["source"] == e["target"] and e["kind"] == "call"):
+                e["cycle"] = True
         return {"nodes": list(compounds.values()) + list(nodes.values()), "edges": edges,
                 "meta": {"lod": "symbol", "core": len(core_set), "group": group}}
 
@@ -388,9 +709,10 @@ class ProjectView:
                 continue
             nbrs = []
             if direction in ("out", "both"):
-                nbrs += [(e, e.dst) for e in self.out_calls.get(cur, ()) if e.kind != "ref" or dcur == 0]
+                nbrs += [(e, e.dst) for e in self.out_calls.get(cur, ())
+                         if (e.kind != "ref" or dcur == 0) and e.kind != "decorates"]
             if direction in ("in", "both"):
-                nbrs += [(e, e.src) for e in self.in_calls.get(cur, ())]
+                nbrs += [(e, e.src) for e in self.in_calls.get(cur, ()) if e.kind != "decorates"]
             for e, other in nbrs:
                 if not ok(other):
                     continue
@@ -418,7 +740,8 @@ class ProjectView:
                          "message": "Graph truncated — raise the node limit to see more." if truncated else None}}
 
     # ================================================================== classes view
-    def classes_view(self, scope: str, ext: bool, context: bool, group: str, max_nodes: int) -> dict:
+    def classes_view(self, scope: str, ext: bool, context: bool, group: str, max_nodes: int,
+                     decorators: bool = True) -> dict:
         g = self.g
         core = {nid for nid, n in g.nodes.items() if n.kind == "class" and _in_scope(n.path, scope)}
         if len(core) > max_nodes:
@@ -461,7 +784,9 @@ class ProjectView:
             for x in (a, b):
                 if x not in core:
                     ghosts.add(x)
-            edges.append({"id": f"{a}>{b}>{k}", "source": a, "target": b, "kind": k, "w": c})
+            ic = k == "inherits" and (a == b or (a in self.inherit_cycle_of and
+                                                  self.inherit_cycle_of.get(a) == self.inherit_cycle_of.get(b)))
+            edges.append({"id": f"{a}>{b}>{k}", "source": a, "target": b, "kind": k, "w": c, **({"cycle": True} if ic else {})})
         if group == "auto":
             group = "file" if (not scope.startswith("file:") and len(core) <= 300) else "none"
         compounds = {}
@@ -478,8 +803,21 @@ class ProjectView:
             if bases:
                 d["bases"] = bases
             nodes[nid] = d
+        if decorators:                                  # @dataclass, @total_ordering, project class decorators
+            for c0 in core:
+                for e in self.in_calls.get(c0, ()):
+                    if e.kind != "decorates":
+                        continue
+                    src = g.nodes[e.src]
+                    if src.kind == "external" and not ext and not src.info.get("builtin"):
+                        continue
+                    if e.src not in core:
+                        ghosts.add(e.src)
+                    edges.append({"id": f"{e.src}>{c0}>decorates", "source": e.src, "target": c0,
+                                  "kind": "decorates", "w": 1, "sites": e.sites[:5]})
         for x in ghosts:
-            nodes[x] = self._node(x, ghost=g.nodes[x].kind != "external")
+            if x not in nodes:
+                nodes[x] = self._node(x, ghost=g.nodes[x].kind != "external")
         return {"nodes": list(compounds.values()) + list(nodes.values()), "edges": edges,
                 "meta": {"lod": "symbol", "core": len(core), "group": group}}
 
@@ -672,7 +1010,11 @@ class ProjectView:
             seq.append(row)
         d["sequence"] = seq
         d["callers"] = [{"id": e.src, "label": g.nodes[e.src].name, "path": g.nodes[e.src].path,
-                         "kind": e.kind, "sites": e.sites[:10]} for e in self.in_calls.get(nid, ())][:300]
+                         "kind": e.kind, "sites": e.sites[:10]} for e in self.in_calls.get(nid, ())
+                        if e.kind != "decorates"][:300]
+        d["decorates"] = [self._node(e.dst) for e in self.out_calls.get(nid, ()) if e.kind == "decorates"][:300]
+        d["decorated_by"] = [{**self._node(e.src), "line": e.sites[0][0] if e.sites else 0}
+                             for e in self.in_calls.get(nid, ()) if e.kind == "decorates"]
         if n.kind == "class":
             d["members"] = [self._node(m) for m in self.members.get(nid, ())]
             d["relations"] = [{"target": b, "label": g.nodes[b].name, "kind": k}
@@ -723,7 +1065,7 @@ class ProjectView:
 
     def summary(self) -> dict:
         g = self.g
-        top = sorted(((len(v), k) for k, v in self.in_calls.items() if g.nodes[k].kind != "external"),
+        top = sorted(((self.fan_in.get(k, 0), k) for k in self.in_calls if g.nodes[k].kind != "external"),
                      reverse=True)[:15]
         biggest = sorted(g.files.values(), key=lambda f: f.loc, reverse=True)[:10]
         ext = defaultdict(int)

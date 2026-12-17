@@ -347,20 +347,20 @@ def file(pid: str, path: str, request: Request):
 @app.get("/api/p/{pid}/graph")
 def graph(pid: str, request: Request, view: str = "calls", scope: str = "global", ext: int = 0,
           builtins: int = 0, context: int = 1, isolated: int = -1, group: str = "auto", depth: int = 1,
-          max_n: int = Query(0, alias="max"), node: str = "", dir: str = "out"):
+          max_n: int = Query(0, alias="max"), node: str = "", dir: str = "out", unres: int = 0, decos: int = 1):
     v = _view(pid)
     max_nodes = min(max_n, 20_000) if max_n > 0 else settings.default_max_nodes
     iso = bool(isolated) if isolated >= 0 else scope.startswith("file:")
-    key = f"{v.gen}|{view}|{scope}|{ext}|{builtins}|{context}|{iso}|{group}|{depth}|{max_nodes}|{node}|{dir}"
+    key = f"{v.gen}|{view}|{scope}|{ext}|{builtins}|{context}|{iso}|{group}|{depth}|{max_nodes}|{node}|{dir}|{unres}|{decos}"
     etag = f'"{v.etag(pid, key)}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304)
 
     def build():
         if view == "calls":
-            return v.calls_view(scope, bool(ext), bool(builtins), bool(context), iso, group, max_nodes)
+            return v.calls_view(scope, bool(ext), bool(builtins), bool(context), iso, group, max_nodes, bool(unres), bool(decos))
         if view == "classes":
-            return v.classes_view(scope, bool(ext), bool(context), group, max_nodes)
+            return v.classes_view(scope, bool(ext), bool(context), group, max_nodes, bool(decos))
         if view == "modules":
             return v.modules_view(scope, bool(ext), bool(context), group, max_nodes)
         if view == "folders":
@@ -387,6 +387,29 @@ def symbol_at(pid: str, path: str, line: int):
 @app.get("/api/p/{pid}/search")
 def search(pid: str, q: str, limit: int = 40):
     return _json(_view(pid).search(q, min(limit, 200)))
+
+
+@app.get("/api/p/{pid}/usages/search")
+def usage_search(pid: str, q: str, scope: str = "global", limit: int = 30):
+    return _json(_view(pid).usage_search(q, scope, min(limit, 200)))
+
+
+@app.get("/api/p/{pid}/usages")
+def usages(pid: str, key: str, scope: str = "global"):
+    return _json(_view(pid).usages(key, scope))
+
+
+@app.get("/api/p/{pid}/stats")
+def usage_stats(pid: str, scope: str = "global", limit: int = 25):
+    v = _view(pid)
+    return Response(v.cached(f"{v.gen}|stats|{scope}|{limit}", lambda: v.usage_stats(scope, min(limit, 200))),
+                    media_type="application/json")
+
+
+@app.get("/api/p/{pid}/anomalies")
+def anomalies(pid: str, scope: str = "global"):
+    v = _view(pid)
+    return Response(v.cached(f"{v.gen}|anomalies|{scope}", lambda: v.anomalies(scope)), media_type="application/json")
 
 
 @app.exception_handler(Exception)

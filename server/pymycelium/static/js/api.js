@@ -100,5 +100,9 @@ export const P = (pid) => ({
   node: (id) => getJSON(`/api/p/${pid}/node?id=${encodeURIComponent(id)}`, { channel: "node" }),
   at: (path, line) => getJSON(`/api/p/${pid}/at?path=${encodeURIComponent(path)}&line=${line}`, { cache: false }),
   search: (q) => getJSON(`/api/p/${pid}/search?q=${encodeURIComponent(q)}`, { channel: "search" }),
+  usageSearch: (q, scope = "global") => getJSON(`/api/p/${pid}/usages/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`, { channel: "usearch" }),
+  usages: (key, scope = "global") => getJSON(`/api/p/${pid}/usages?key=${encodeURIComponent(key)}&scope=${encodeURIComponent(scope)}`, { channel: "usages" }),
+  anomalies: (scope = "global") => getJSON(`/api/p/${pid}/anomalies?scope=${encodeURIComponent(scope)}`),
+  stats: (scope = "global") => getJSON(`/api/p/${pid}/stats?scope=${encodeURIComponent(scope)}`),
   graph: (params) => getJSON(`/api/p/${pid}/graph?${new URLSearchParams(params)}`, { channel: "graph" }),
 });
