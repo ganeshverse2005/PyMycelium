@@ -50,14 +50,24 @@ class RepoRef:
         return f"{self.owner}/{self.repo}"
 
 
+_NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+
+
 def parse_url(url: str) -> RepoRef:
     url = url.strip()
     for rx in (_URL_RE, _SSH_RE, _SHORT_RE):
         m = rx.match(url)
         if m:
             g = m.groups()
+            owner, repo = g[0], g[1]
             rest = g[3] if len(g) > 3 else None
-            return RepoRef(g[0], g[1], rest=rest.strip("/") if rest else None)
+            # GitHub names are [A-Za-z0-9._-]; rejecting anything else keeps '..', '%2e' and other
+            # path tricks out of the API / download URLs we build from them.
+            if not (_NAME_OK.match(owner) and _NAME_OK.match(repo)) or ".." in owner + repo:
+                break
+            if rest and (".." in rest.split("/") or any(c in rest for c in "\\%\x00")):
+                break
+            return RepoRef(owner, repo, rest=rest.strip("/") if rest else None)
     raise GitHubError("Not a GitHub repository URL. Expected https://github.com/<owner>/<repo>[/tree/<branch>/<path>]")
 
 

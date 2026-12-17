@@ -5,7 +5,7 @@ Layers
 * ``blobs``    sha256(source) -> zlib(source)          dedups identical files across repos/commits
 * ``facts``    (sha256, extractor_version) -> facts    per-file AST facts; path-independent, so reusable
 * ``projects`` project metadata + manifest of every entry (py and non-py) for the tree view
-* ``graphs``   (project, linker_version) -> pickled linked graph for instant warm starts
+* ``graphs``   (project, linker_version) -> linked graph as compressed JSON (never pickle)
 * ``refs``     GitHub "owner/repo@branch" -> commit sha, with TTL
 
 Connections are thread-local; SQLite in WAL mode allows concurrent readers with one writer.
@@ -13,7 +13,6 @@ Connections are thread-local; SQLite in WAL mode allows concurrent readers with 
 from __future__ import annotations
 
 import json
-import pickle
 import sqlite3
 import threading
 import time
@@ -154,7 +153,8 @@ def load_entries(pid: str) -> list[tuple[str, int, str | None, bool]]:
 
 # ---------------------------------------------------------------- linked graphs
 def save_graph(pid: str, ver: int, obj) -> None:
-    data = zlib.compress(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL), 3)
+    from .analysis.model import graph_to_bytes
+    data = zlib.compress(graph_to_bytes(obj), 3)
     with _write_lock:
         c = _conn()
         c.execute("INSERT OR REPLACE INTO graphs VALUES (?, ?, ?)", (pid, ver, data))
@@ -165,9 +165,10 @@ def load_graph(pid: str, ver: int):
     r = _conn().execute("SELECT data FROM graphs WHERE project_id=? AND ver=?", (pid, ver)).fetchone()
     if not r:
         return None
+    from .analysis.model import graph_from_bytes
     try:
-        return pickle.loads(zlib.decompress(r[0]))
-    except Exception:          # stale pickle from an older code version
+        return graph_from_bytes(zlib.decompress(r[0]))
+    except Exception:          # older format, corrupt or tampered row: rebuild from cached facts
         return None
 
 

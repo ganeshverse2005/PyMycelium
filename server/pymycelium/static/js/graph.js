@@ -201,7 +201,7 @@ export class GraphView {
     const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
     const kinds = { function: "Function", method: "Method", class: "Class", scope: "Module-level code", external: d.builtin ? "Built-in" : "Library",
       file: "Module", folder: "Folder", package: "External package", group: "File", classgroup: "Class" };
-    let html = `<b>${esc(d.cls && d.kind === "method" ? d.cls + "." : "")}${esc(d.label)}</b> <span class="k">${kinds[d.kind] || d.kind}${d.async ? ", async" : ""}${d.ghost ? ", outside this view" : ""}</span>`;
+    let html = `<b>${esc(d.cls && d.kind === "method" ? d.cls + "." : "")}${esc(d.label)}</b> <span class="k">${kinds[d.kind] || esc(d.kind)}${d.async ? ", async" : ""}${d.ghost ? ", outside this view" : ""}</span>`;
     if (d.fqn && d.kind !== "folder") html += `<div class="p">${esc(d.fqn)}</div>`;
     if (d.path) html += `<div class="p">${esc(d.path)}${d.line > 1 ? ":" + d.line : ""}</div>`;
     if (d.folder) html += `<div class="k">Folder: ${esc(d.folder)}/</div>`;
@@ -226,14 +226,15 @@ export class GraphView {
   }
 
   _edgeTip(e) {
+    const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const d = e.target.data();
-    const s = this.cy.getElementById(d.source).data("label"), t = this.cy.getElementById(d.target).data("label");
+    const s = esc(this.cy.getElementById(d.source).data("label")), t = esc(this.cy.getElementById(d.target).data("label"));
     const what = { call: "calls", init: "creates", ref: "passes as callback", inherits: "inherits from", has: "has a", creates: "creates",
-      uses: "uses", import: "imports", dep: "depends on", calls: "calls into", extimport: "imports", classdep: "depends on" }[d.kind] || d.kind;
+      uses: "uses", import: "imports", dep: "depends on", calls: "calls into", extimport: "imports", classdep: "depends on" }[d.kind] || esc(d.kind);
     let html = `<b>${s}</b> ${what} <b>${t}</b>`;
     if (d.order?.length) html += `<div>Call order: ${d.order.join(", ")}</div>`;
     if (d.sites?.length) html += `<div class="k">Line${d.sites.length > 1 ? "s" : ""} ${d.sites.slice(0, 8).map((x) => x[0]).join(", ")} · click to jump</div>`;
-    if (d.names?.length) html += `<div class="p">${d.names.join(", ")}</div>`;
+    if (d.names?.length) html += `<div class="p">${esc(d.names.join(", "))}</div>`;
     if (d.w > 1) html += `<div class="k">weight ${d.w}</div>`;
     if (d.lazy) html += `<div class="k">Imported inside a function (lazy)</div>`;
     if (d.cycle) html += `<div class="k">Part of an import cycle</div>`;

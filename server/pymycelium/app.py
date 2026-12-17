@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -23,7 +24,16 @@ from .ingest.common import content_id
 from .jobs import Job, jobs, registry
 
 STATIC = Path(__file__).parent / "static"
-app = FastAPI(title="PyMycelium — Python code map")
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    yield
+    shutdown_pool()                      # stop parser worker processes with the server
+
+
+app = FastAPI(title="PyMycelium — Python code map", lifespan=_lifespan)
 _LOCAL_NAMES = {"127.0.0.1", "localhost", "[::1]"} | {h.strip() for h in settings.allowed_hosts.split(",") if h.strip()}
 
 
@@ -42,13 +52,36 @@ async def _local_only(request: Request, call_next):
         o = origin.split("://", 1)[-1].rsplit(":", 1)[0].lower()
         if o not in _LOCAL_NAMES:
             return JSONResponse({"detail": "Cross-site requests are not allowed"}, status_code=403)
-    return await call_next(request)
+    # Started by the VS Code extension: every API call must carry the session token, so other
+    # programs on this computer can't read your code through the analyzer.
+    if settings.local_token and request.url.path.startswith("/api/"):
+        given = request.headers.get("x-pyviz-token") or request.query_params.get("t") or ""
+        if not hmac.compare_digest(given.encode(), settings.local_token.encode()):
+            return JSONResponse({"detail": "Missing or wrong session token"}, status_code=401)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    return response
+
+
+# Scripts only from this server and the pinned Monaco release; no eval, no third-party connections.
+_MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/"
+CSP = ("default-src 'self'; "
+       f"script-src 'self' {_MONACO}; "
+       f"style-src 'self' 'unsafe-inline' {_MONACO}; "
+       f"font-src 'self' data: {_MONACO}; "
+       "img-src 'self' data: blob:; "
+       "worker-src 'self' blob: data:; "
+       "connect-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-@app.on_event("shutdown")
-def _shutdown() -> None:
-    shutdown_pool()
+def _require_token(request: Request) -> None:
+    given = request.headers.get("x-pyviz-token") or ""
+    if not settings.local_token or not hmac.compare_digest(given.encode(), settings.local_token.encode()):
+        raise HTTPException(403, "This action is only available from the VS Code extension")
 
 
 def _json(obj, status: int = 200, headers: dict | None = None) -> Response:
@@ -64,7 +97,7 @@ def _view(pid: str) -> ProjectView:
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache", "Content-Security-Policy": CSP})
 
 
 # ================================================================== ingest
@@ -123,9 +156,17 @@ async def ingest_upload(files: list[UploadFile] = File(default=[]), manifest: st
         listing = [(str(p), int(s)) for p, s in json.loads(manifest)]
     except (ValueError, TypeError):
         raise HTTPException(400, "manifest must be a JSON list of [path, size]")
-    payload = []
+    if len(files) > settings.max_entries or len(listing) > settings.max_entries:
+        raise HTTPException(413, "Too many files")
+    payload, total = [], 0
     for f in files:
-        payload.append((f.filename or "unnamed.py", await f.read()))
+        data = await f.read(settings.max_py_file_bytes + 1)
+        if len(data) > settings.max_py_file_bytes:
+            continue                          # oversized (generated) file: listed, not analysed
+        total += len(data)
+        if total > settings.max_upload_bytes:
+            raise HTTPException(413, "Upload too large")
+        payload.append((f.filename or "unnamed.py", data))
     if not payload and not listing:
         raise HTTPException(400, "No files received")
 
@@ -141,8 +182,17 @@ async def ingest_upload(files: list[UploadFile] = File(default=[]), manifest: st
 @app.post("/api/ingest/zip")
 async def ingest_zip(file: UploadFile = File(...)):
     tmp = tempfile.NamedTemporaryFile(prefix="pymycelium-", suffix=".zip", dir=settings.data_dir, delete=False)
-    while chunk := await file.read(1 << 20):
-        tmp.write(chunk)
+    size = 0
+    try:
+        while chunk := await file.read(1 << 20):
+            size += len(chunk)
+            if size > settings.max_upload_bytes:
+                raise HTTPException(413, "Archive too large")
+            tmp.write(chunk)
+    except BaseException:
+        tmp.close()
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
     tmp.close()
     name = file.filename or "archive.zip"
 
@@ -187,8 +237,7 @@ class LocalReq(BaseModel):
 async def ingest_local(req: LocalReq, request: Request):
     """Analyse a folder on this machine in place. Only the VS Code extension (which starts the
     server with a random token) may call this, so a web page can't make the server read disks."""
-    if not settings.local_token or request.headers.get("x-pyviz-token") != settings.local_token:
-        raise HTTPException(403, "Analysing a local folder is only available from the VS Code extension")
+    _require_token(request)
     root = os.path.abspath(req.path)
     if not os.path.isdir(root):
         raise HTTPException(400, f"Not a folder: {root}")
@@ -210,11 +259,6 @@ async def ingest_local(req: LocalReq, request: Request):
         return {"project": pid, "scope": "global", "label": label, "changed": True}
 
     return jobs.start(f"loc:{root}", label, work).snapshot()
-
-
-def _require_token(request: Request) -> None:
-    if not settings.local_token or request.headers.get("x-pyviz-token") != settings.local_token:
-        raise HTTPException(403, "This action is only available from the VS Code extension")
 
 
 @app.get("/api/admin/cache")
@@ -299,7 +343,7 @@ def graph(pid: str, request: Request, view: str = "calls", scope: str = "global"
           builtins: int = 0, context: int = 1, isolated: int = -1, group: str = "auto", depth: int = 1,
           max_n: int = Query(0, alias="max"), node: str = "", dir: str = "out"):
     v = _view(pid)
-    max_nodes = max_n if max_n > 0 else settings.default_max_nodes
+    max_nodes = min(max_n, 20_000) if max_n > 0 else settings.default_max_nodes
     iso = bool(isolated) if isolated >= 0 else scope.startswith("file:")
     key = f"{v.gen}|{view}|{scope}|{ext}|{builtins}|{context}|{iso}|{group}|{depth}|{max_nodes}|{node}|{dir}"
     etag = f'"{v.etag(pid, key)}"'

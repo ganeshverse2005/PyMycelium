@@ -19,7 +19,7 @@ function tellEditor(path, line, end) {
 function vscodeLink(path, line) {
   if (EMBED || !S.root || !path) return "";
   const abs = `${S.root.replace(/\\/g, "/").replace(/\/$/, "")}/${path}`;
-  return `vscode://file/${abs.startsWith("/") ? abs.slice(1) : abs}:${line || 1}:1`;
+  return esc(encodeURI(`vscode://file/${abs.startsWith("/") ? abs.slice(1) : abs}:${Number(line) || 1}:1`));
 }
 
 // ------------------------------------------------------------------ state
@@ -289,6 +289,11 @@ async function openFile(path, line = 1, end, quiet = false) {
 /** Jump to any symbol: select it if it's on screen, otherwise move to its file's view first. */
 async function gotoSymbol(id, switchScope = true, quiet = false) {
   if (!id) return;
+  try { await gotoSymbolInner(id, switchScope, quiet); }
+  catch (e) { if (e.name !== "AbortError") status(e.message); }
+}
+
+async function gotoSymbolInner(id, switchScope, quiet) {
   if (graph.select(id)) {
     const d = graph.cy.getElementById(id).data();
     return selectNode(d, quiet);
@@ -514,6 +519,7 @@ $$(".gutter").forEach((g) => g.addEventListener("pointerdown", (e) => {
 
 // ------------------------------------------------------------------ messages from VS Code
 addEventListener("message", async (e) => {
+  if (!EMBED || e.source !== window.parent) return;          // only the VS Code webview may drive the page
   const m = e.data;
   if (!m || typeof m !== "object" || !String(m.type || "").startsWith("pyviz-")) return;
   if (m.type === "pyviz-project") {

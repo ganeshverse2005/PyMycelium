@@ -187,7 +187,7 @@ function request(method, urlPath, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const req = http.request({ host: "127.0.0.1", port: server.port, path: urlPath, method, timeout: 120000,
-      headers: { ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
+      headers: { "x-pyviz-token": server.token, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
       let buf = "";
       res.on("data", (d) => (buf += d));
       res.on("end", () => {
@@ -217,8 +217,10 @@ async function ensureServer() {
     out.appendLine(`[pymycelium] starting analyzer with ${py.cmd} on port ${port}`);
     const proc = cp.spawn(py.cmd, [...py.pre, "run.py", "--no-browser", "--port", String(port)], {
       cwd: serverDir, windowsHide: true,
-      env: { ...process.env, PYVIZ_LOCAL_TOKEN: token, PYVIZ_EXIT_ON_STDIN_EOF: "1", PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8" },
-      stdio: ["pipe", "pipe", "pipe"],     // stdin stays open; if VS Code dies the analyzer sees EOF and exits
+      env: { ...process.env, PYVIZ_LOCAL_TOKEN: token, PYVIZ_PARENT_PID: String(process.pid), PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8" },
+      // No stdin at all: on Windows a pending read on an inherited stdin pipe blocks the parser
+      // worker processes. The analyzer instead exits when this (VS Code's) process disappears.
+      stdio: ["ignore", "pipe", "pipe"],
     });
     proc.stdout.on("data", (d) => out.append(String(d)));
     proc.stderr.on("data", (d) => out.append(String(d)));
@@ -321,7 +323,7 @@ async function refresh(manual) {
 
 // ============================================================== views
 async function show(scope, forceBrowser = false) {
-  const hash = `#${new URLSearchParams({ p: current.pid, v: "calls", s: scope })}`;
+  const hash = `#${new URLSearchParams({ p: current.pid, v: "calls", s: scope, t: server.token })}`;
   if (forceBrowser || cfg().get("openIn") === "browser") {
     const ext = await vscode.env.asExternalUri(vscode.Uri.parse(`${server.base}/`));
     return vscode.env.openExternal(vscode.Uri.parse(`${ext.toString(true).replace(/\/$/, "")}/${hash}`));
@@ -366,7 +368,8 @@ function webviewHtml(src, origin) {
 }
 
 async function onPageMessage(m) {
-  if (m?.type !== "pyviz-open" || !current.root || typeof m.path !== "string") return;
+  if (m?.type !== "pyviz-open" || !current.root || typeof m.path !== "string" || m.path.length > 4096) return;
+  if (!Number.isFinite(m.line) || !Number.isFinite(m.end ?? m.line)) return;
   const abs = path.resolve(current.root, m.path);
   if (!isInside(abs, current.root)) return;                      // never open anything outside the workspace
   try {
@@ -432,7 +435,7 @@ async function openInBrowser() {
   try {
     if (!current.pid || !server) return visualize(current.root ? vscode.Uri.file(current.root) : null, true);
     const ext = await vscode.env.asExternalUri(vscode.Uri.parse(`${server.base}/`));
-    vscode.env.openExternal(vscode.Uri.parse(`${ext.toString(true).replace(/\/$/, "")}/#${new URLSearchParams({ p: current.pid, v: "calls", s: "global" })}`));
+    vscode.env.openExternal(vscode.Uri.parse(`${ext.toString(true).replace(/\/$/, "")}/#${new URLSearchParams({ p: current.pid, v: "calls", s: "global", t: server.token })}`));
   } catch (e) {
     vscode.window.showErrorMessage(`PyMycelium: ${e.message}`);
   }

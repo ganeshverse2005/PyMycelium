@@ -201,7 +201,10 @@ class Linker:
             for b in d.get("bases", ()):
                 if b in ("object", "?"):
                     continue
-                t = self._resolve_dotted(b, ctx)
+                try:
+                    t = self._resolve_dotted(b, ctx)
+                except RecursionError:
+                    t = None
                 bases.append(t if t else ("unresolved", b))
             self.class_bases[nid] = bases
 
@@ -435,7 +438,10 @@ class Linker:
                 seq_rows = []
                 for seq, expr, line, col, el, ec in calls or ():
                     n_calls += 1
-                    t = self.resolve_call(expr, ctx)
+                    try:
+                        t = self.resolve_call(expr, ctx)
+                    except RecursionError:          # absurd re-export / inheritance chains
+                        t = None
                     dst, code, ekind = self._call_target(t)
                     if code in ("p", "e", "b"):
                         n_resolved += 1
@@ -455,7 +461,10 @@ class Linker:
                 if seq_rows:
                     sequences[src] = seq_rows
                 for expr, line, col in refs or ():
-                    t = self.resolve_call(expr, ctx)
+                    try:
+                        t = self.resolve_call(expr, ctx)
+                    except RecursionError:
+                        t = None
                     if t and t[0] == "sym" and t[1] != src:
                         key = (src, t[1], "ref")
                         e = call_edges.get(key)
@@ -545,3 +554,7 @@ class Linker:
             fi.ext_imports = sorted(ext)
             files[path] = fi
         return edges, files
+    def sample(self):
+        pass
+    
+

@@ -2,7 +2,7 @@
   "name": "pymycelium",
   "displayName": "PyMycelium — Python Code Map",
   "description": "Map your Python code: call graphs numbered in execution order, class and import maps, import-cycle detection. Click any node to jump to the code. 100% local.",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "publisher": "devspace999",
   "license": "MIT",
   "engines": {

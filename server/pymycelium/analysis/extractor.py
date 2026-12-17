@@ -411,7 +411,7 @@ def extract(data: bytes) -> dict:
 
 def extract_batch(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
     """Process-pool worker: returns (hash, zlib(json(facts))) so the parent never re-serialises."""
-    sys.setrecursionlimit(max(sys.getrecursionlimit(), 6000))
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 3000))   # deep enough, safe for 1 MB thread stacks
     out = []
     for h, data in items:
         try:

@@ -27,7 +27,7 @@ See how the Python code in your workspace fits together. Like the fungal network
 
 **Built for big codebases.** Tested on 10,700 Python files (4.7 million lines, 1.16 million calls). Graphs above your chosen size collapse into files or folders that you double-click to open. Saving a file re-analyses only what changed.
 
-![A thousand-function package as a map, hubs drawn larger](images/screens/large.png)
+![A 10,000-file project as a folder dependency map](images/screens/large.png)
 
 ## Getting started
 
@@ -62,11 +62,14 @@ If your organisation blocks Python in some folders, set **`pymycelium.pythonPath
 
 ## Privacy and security
 
-* **Your code stays on your computer.** The analyzer runs locally and never uploads anything. It reads files with Python's parser and **never executes your code**.
-* It answers only requests addressed to this computer from its own pages, so websites and other devices can't query it. Reading folders and clearing the cache also require a secret token that changes every session.
-* It starts only when you use PyMycelium, and it exits when VS Code closes, including after a crash.
-* The graph page loads its code viewer (Monaco) and fonts from public CDNs. When offline, it falls back to a built-in viewer.
-* Analyses are cached in `~/.pymycelium`, limited to the 40 most recent projects. **PyMycelium: Clear Cache** removes everything.
+* **Your code stays on your computer.** The analyzer runs locally and uploads nothing. It reads files with Python's parser and **never executes your code**.
+* It accepts requests only when they are addressed to this computer and come from its own page, so websites and other devices can't query it.
+* Each session gets a random secret token, and every request must carry it, so other programs on your PC can't read your code through it either.
+* The graph page runs under a strict Content-Security-Policy. Fonts are bundled. The only outside resource is the code viewer (Monaco), loaded from a pinned version on jsDelivr; without it, a built-in viewer is used.
+* Cached analyses (`~/.pymycelium`) are stored as plain JSON, never pickle, so a tampered cache file can't run code. Only the 40 most recent projects are kept, and **PyMycelium: Clear Cache** removes everything.
+* The analyzer starts only when you use PyMycelium and exits when VS Code closes, including after a crash.
+
+Found a security issue? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Limits
 

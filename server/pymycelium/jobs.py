@@ -2,8 +2,8 @@
 
 * JobManager  runs ingest+analysis off the event loop; identical requests share one job
               (single-flight), so ten tabs opening the same repo cost one analysis.
-* Registry    LRU of ProjectView objects in RAM -> SQLite pickled graph -> re-link from
-              cached facts. A server restart costs a pickle load, never a re-parse.
+* Registry    LRU of ProjectView objects in RAM -> SQLite JSON graph -> re-link from
+              cached facts. A server restart costs a JSON load, never a re-parse.
 """
 from __future__ import annotations
 
