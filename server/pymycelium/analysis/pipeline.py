@@ -22,6 +22,7 @@ from typing import Callable
 
 from .. import storage
 from ..config import settings
+from ..lifetime import worker_init
 from .extractor import EXTRACTOR_VERSION, extract_batch
 
 
@@ -45,7 +46,7 @@ def _get_pool() -> ProcessPoolExecutor:
     global _pool
     with _pool_lock:
         if _pool is None:
-            _pool = ProcessPoolExecutor(max_workers=settings.workers)
+            _pool = ProcessPoolExecutor(max_workers=settings.workers, initializer=worker_init)
         return _pool
 
 
