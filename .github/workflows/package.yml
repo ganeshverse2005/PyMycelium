@@ -1,0 +1,23 @@
+name: Package VSIX
+on:
+  workflow_dispatch:            # adds a "Run workflow" button on GitHub
+  release:
+    types: [published]          # also runs when you publish a GitHub Release
+permissions:
+  contents: write               # needed only to attach the .vsix to a release
+jobs:
+  vsix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: npx --yes @vscode/vsce package --no-dependencies
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pymycelium-vsix
+          path: "*.vsix"
+      - if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" *.vsix --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
