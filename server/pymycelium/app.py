@@ -101,10 +101,16 @@ def index() -> FileResponse:
 
 
 # ================================================================== ingest
+def _make_view(graph, entries, pid: str) -> ProjectView:
+    return ProjectView(graph, entries, storage.load_project(pid), settings.view_cache_size)
+
+
 async def _finish(job: Job, pid: str, kind: str, label: str, source: dict, entries, scope: str = "global") -> dict:
     if not storage.project_exists(pid):
         graph = await asyncio.to_thread(analyze, pid, kind, label, source, "", entries, job.update)
-        view = ProjectView(graph, entries, storage.load_project(pid), settings.view_cache_size)
+        # Building the view indexes every node and edge: do it in a worker thread so the event
+        # loop keeps answering other requests (progress events, other projects) meanwhile.
+        view = await asyncio.to_thread(_make_view, graph, entries, pid)
         registry.put(pid, view)
     else:
         job.update("cache hit", 1, 1)
@@ -255,7 +261,7 @@ async def ingest_local(req: LocalReq, request: Request):
             return {"project": pid, "scope": "global", "label": label, "changed": False}
         source = {"type": "local", "root": root, "fp": fp}
         graph = await asyncio.to_thread(analyze, pid, "local", label, source, root, entries, job.update)
-        registry.put(pid, ProjectView(graph, entries, storage.load_project(pid), settings.view_cache_size))
+        registry.put(pid, await asyncio.to_thread(_make_view, graph, entries, pid))
         return {"project": pid, "scope": "global", "label": label, "changed": True}
 
     return jobs.start(f"loc:{root}", label, work).snapshot()
