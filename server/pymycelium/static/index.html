@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PyMycelium — Python code map</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
 <header class="top">
+  <button class="icon paneBtn on" id="toggleLeft" title="Show / hide the files panel  ( [ )" aria-pressed="true">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11"/><rect class="fill" x="2" y="3" width="3.5" height="10"/></svg>
+  </button>
   <div class="brand" title="PyMycelium">
     <svg viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
       <circle cx="6" cy="7" r="3.2" class="b1"/><circle cx="22" cy="7" r="3.2" class="b2"/>
@@ -25,9 +27,12 @@
     <button data-view="folders" role="tab">Folders</button>
   </nav>
   <div class="search">
-    <input id="search" type="search" placeholder="Find a function, class or file  ( / )" autocomplete="off" disabled>
+    <input id="search" type="search" placeholder="Find a function, class, module or file, and count its uses  ( / )" autocomplete="off" disabled>
     <div id="searchResults" class="results" hidden></div>
   </div>
+  <button class="icon paneBtn on" id="toggleRight" title="Show / hide the code and details panel  ( ] )" aria-pressed="true">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/><rect class="fill" x="10.5" y="3" width="3.5" height="10"/></svg>
+  </button>
   <button class="icon" id="themeBtn" title="Switch light / dark">◐</button>
 </header>
 
@@ -75,7 +80,7 @@
     </div>
     <div class="tree" id="tree" tabindex="0" aria-label="Project files"><div class="empty">Open a repository, folder or snippet to see its files.</div></div>
   </aside>
-  <div class="gutter" data-resize="left"></div>
+  <div class="gutter" data-resize="left" title="Drag to resize · double-click to hide"><button class="gbtn" data-hide="left" title="Hide files panel">‹</button></div>
 
   <!-- ========================= center: graph -->
   <section class="center">
@@ -85,6 +90,8 @@
         <label class="tog" title="Show calls into libraries outside the project"><input type="checkbox" id="optExt"> Libraries</label>
         <label class="tog" title="Show print, len, str.join and other built-ins"><input type="checkbox" id="optBuiltins"> Built-ins</label>
         <label class="tog" title="Show neighbours outside the current folder or file, faded"><input type="checkbox" id="optContext" checked> Neighbours</label>
+        <label class="tog" title="Show decorators as edges to the functions and classes they wrap"><input type="checkbox" id="optDecos" checked> Decorators</label>
+        <label class="tog" title="Show calls whose target could not be worked out (for example url.strip() on an unannotated parameter)"><input type="checkbox" id="optUnres"> Unresolved</label>
         <select id="optGroup" title="Group nodes into boxes">
           <option value="auto">Group: auto</option><option value="none">No grouping</option>
           <option value="file">Group by file</option><option value="class">Group by class</option><option value="folder">Group by folder</option>
@@ -112,19 +119,23 @@
           <li><b>Click</b> a node to open its code</li>
           <li><b>Double-click</b> to zoom into a file or folder, or to trace a function</li>
           <li><b>Hover</b> to see where a node lives and what it touches</li>
+          <li><b>Click</b> keeps its connections lit (green: what it calls, blue: who calls it) until you click the background; <b>Shift-click</b> follows them all the way</li>
         </ul>
       </div>
       <div class="legend" id="legend"></div>
       <div class="busy" id="busy" hidden><i></i></div>
     </div>
   </section>
-  <div class="gutter" data-resize="right"></div>
+  <div class="gutter" data-resize="right" title="Drag to resize · double-click to hide"><button class="gbtn" data-hide="right" title="Hide code panel">›</button></div>
 
   <!-- ========================= right: code + details -->
   <aside class="right" id="right">
     <div class="rtabs" role="tablist">
       <button data-pane="code" class="on">Code</button>
       <button data-pane="details">Details</button>
+      <button data-pane="usages">Usages</button>
+      <button data-pane="stats">Stats</button>
+      <button data-pane="anomalies">Anomalies <span class="badge" id="anomBadge" hidden></span></button>
       <button data-pane="overview">Overview</button>
     </div>
     <div class="pane" data-pane="code">
@@ -132,6 +143,9 @@
       <div id="editor"></div>
     </div>
     <div class="pane scroll" data-pane="details" id="details" hidden><div class="empty">Select a node to see what it calls, in order, and who calls it.</div></div>
+    <div class="pane scroll" data-pane="usages" id="usages" hidden><div class="empty">Search for a name (for example <b>os</b> or a function) and pick a result under <b>Usages</b> to list every place it is used.</div></div>
+    <div class="pane scroll" data-pane="stats" id="stats" hidden><div class="empty">Usage statistics appear here once a project is open.</div></div>
+    <div class="pane scroll" data-pane="anomalies" id="anomalies" hidden><div class="empty">Cycles and other anomalies appear here once a project is open.</div></div>
     <div class="pane scroll" data-pane="overview" id="overview" hidden><div class="empty">Project statistics appear here.</div></div>
   </aside>
 </main>

@@ -1,8 +1,8 @@
 {
   "name": "pymycelium",
   "displayName": "PyMycelium — Python Code Map",
-  "description": "Map your Python code: call graphs numbered in execution order, class and import maps, import-cycle detection. Click any node to jump to the code. 100% local.",
-  "version": "1.0.0",
+  "description": "Map your Python code: call graphs numbered in execution order, find every use of any function, class or module, decorator maps, and cycle detection (calls, imports, inheritance). 100% local.",
+  "version": "2.0.0",
   "publisher": "devspace999",
   "license": "MIT",
   "engines": {
@@ -19,7 +19,11 @@
     "code map",
     "visualization",
     "architecture",
-    "mycelium"
+    "mycelium",
+    "usages",
+    "find references",
+    "decorators",
+    "cycle detection"
   ],
   "main": "./extension.js",
   "activationEvents": [

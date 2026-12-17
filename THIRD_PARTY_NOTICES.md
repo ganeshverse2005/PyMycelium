@@ -1,7 +1,7 @@
 # Third-party notices
 
 PyMycelium bundles the following open-source libraries (in `server/pymycelium/static/vendor/`).
-Monaco Editor (MIT) and the IBM Plex Sans Condensed and JetBrains Mono fonts (SIL Open Font License) are loaded from public CDNs at runtime and are not bundled.
+Monaco Editor (MIT) is loaded from a pinned jsDelivr release at runtime and is not bundled.
 
 ## cytoscape 3.35.1 (MIT)
 
@@ -139,3 +139,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Fonts (SIL Open Font License 1.1)
+
+Bundled in `server/pymycelium/static/fonts/`: **IBM Plex Sans Condensed** (Copyright © 2017 IBM Corp.) and
+**JetBrains Mono** (Copyright © 2020 The JetBrains Mono Project Authors), packaged by Fontsource 5.3.1.
+Licence text: https://openfontlicense.org

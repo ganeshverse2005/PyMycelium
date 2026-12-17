@@ -33,6 +33,7 @@ class Settings:
     local_token: str | None = os.environ.get("PYVIZ_LOCAL_TOKEN") or None
     # Extra Host names allowed besides 127.0.0.1/localhost (comma separated), e.g. for remote dev.
     allowed_hosts: str = os.environ.get("PYVIZ_ALLOWED_HOSTS", "")
+    max_upload_bytes: int = _int("PYVIZ_MAX_UPLOAD_BYTES", 512_000_000)  # folder / zip upload cap
     max_projects: int = _int("PYVIZ_MAX_PROJECTS", 40)                  # older projects are pruned
     ref_ttl_seconds: int = _int("PYVIZ_REF_TTL", 600)                  # branch -> sha cache TTL
 

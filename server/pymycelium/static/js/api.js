@@ -1,5 +1,24 @@
 // HTTP client: request de-duplication, an in-memory LRU, and per-channel cancellation so that
 // rapid clicks never race (only the latest graph request for a channel survives).
+// Session token (VS Code extension mode). Arrives once in the URL fragment, is kept for this tab
+// only, and is scrubbed from the address bar so it never lands in browser history.
+let TOKEN = "";
+try { TOKEN = sessionStorage.getItem("pymycelium-token") || ""; } catch { /* storage blocked */ }
+{
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("t")) {
+    TOKEN = h.get("t");
+    try { sessionStorage.setItem("pymycelium-token", TOKEN); } catch { /* ignore */ }
+    h.delete("t");
+    history.replaceState(null, "", `${location.pathname}${location.search}${h.toString() ? "#" + h : ""}`);
+  }
+}
+const auth = () => (TOKEN ? { "x-pyviz-token": TOKEN } : {});
+async function fail(r) {
+  if (r.status === 401) throw new Error("Session expired. Run PyMycelium again from VS Code.");
+  throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+}
+
 const lru = new Map();
 const LRU_MAX = 120;
 const inflight = new Map();
@@ -24,8 +43,8 @@ export async function getJSON(url, { channel, cache = true } = {}) {
     channels.set(channel, ctl);
     signal = ctl.signal;
   }
-  const p = fetch(url, { signal }).then(async (r) => {
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+  const p = fetch(url, { signal, headers: auth() }).then(async (r) => {
+    if (!r.ok) await fail(r);
     return r.json();
   }).then((v) => { if (cache) remember(url, v); return v; })
     .finally(() => inflight.delete(url));
@@ -34,17 +53,15 @@ export async function getJSON(url, { channel, cache = true } = {}) {
 }
 
 export async function postJSON(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-  return data;
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...auth() }, body: JSON.stringify(body) });
+  if (!r.ok) await fail(r);
+  return r.json().catch(() => ({}));
 }
 
 export async function postForm(url, form) {
-  const r = await fetch(url, { method: "POST", body: form });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-  return data;
+  const r = await fetch(url, { method: "POST", body: form, headers: auth() });
+  if (!r.ok) await fail(r);
+  return r.json().catch(() => ({}));
 }
 
 /** Follow a server job over SSE (falls back to polling). Resolves with the job result. */
@@ -56,7 +73,7 @@ export function followJob(job, onProgress) {
     };
     if (job.status !== "running") return finish(job);
     let es;
-    try { es = new EventSource(`/api/jobs/${job.id}/events`); } catch { es = null; }
+    try { es = new EventSource(`/api/jobs/${job.id}/events${TOKEN ? "?t=" + encodeURIComponent(TOKEN) : ""}`); } catch { es = null; }
     if (!es) return poll();
     es.onmessage = (ev) => {
       const s = JSON.parse(ev.data);
@@ -83,5 +100,9 @@ export const P = (pid) => ({
   node: (id) => getJSON(`/api/p/${pid}/node?id=${encodeURIComponent(id)}`, { channel: "node" }),
   at: (path, line) => getJSON(`/api/p/${pid}/at?path=${encodeURIComponent(path)}&line=${line}`, { cache: false }),
   search: (q) => getJSON(`/api/p/${pid}/search?q=${encodeURIComponent(q)}`, { channel: "search" }),
+  usageSearch: (q, scope = "global") => getJSON(`/api/p/${pid}/usages/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`, { channel: "usearch" }),
+  usages: (key, scope = "global") => getJSON(`/api/p/${pid}/usages?key=${encodeURIComponent(key)}&scope=${encodeURIComponent(scope)}`, { channel: "usages" }),
+  anomalies: (scope = "global") => getJSON(`/api/p/${pid}/anomalies?scope=${encodeURIComponent(scope)}`),
+  stats: (scope = "global") => getJSON(`/api/p/${pid}/stats?scope=${encodeURIComponent(scope)}`),
   graph: (params) => getJSON(`/api/p/${pid}/graph?${new URLSearchParams(params)}`, { channel: "graph" }),
 });

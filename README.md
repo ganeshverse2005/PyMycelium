@@ -25,9 +25,17 @@ See how the Python code in your workspace fits together. Like the fungal network
 
 ![Hover card](images/screens/hover.png)
 
+**Find every use of anything.** Type `os`, a function or a class in the search box to see how many times it is used, then open the full list grouped by file: called, imported, referenced, used as a decorator or as a base class. The **Stats** tab ranks the most used packages, functions, classes and decorators, and lists functions nothing refers to.
+
+**Decorators on the map.** `@log_calls def ping()` is drawn as an `@` edge from the decorator to what it wraps, for your own decorators, library ones and factories like `@app.route(...)`.
+
+**Anomalies.** The **Anomalies** tab finds call cycles (mutual recursion), recursion, inheritance cycles, import cycles, duplicate definitions and missing base classes, and highlights each cycle in the graph.
+
+**Focus without clutter.** Click a node to keep its connections lit until you click the background (Shift-click follows them all the way); hover still previews others. Hide the files or code panel with `[` and `]` to give the graph the whole window.
+
 **Built for big codebases.** Tested on 10,700 Python files (4.7 million lines, 1.16 million calls). Graphs above your chosen size collapse into files or folders that you double-click to open. Saving a file re-analyses only what changed.
 
-![A thousand-function package as a map, hubs drawn larger](images/screens/large.png)
+![A 10,000-file project as a folder dependency map](images/screens/large.png)
 
 ## Getting started
 
@@ -62,15 +70,18 @@ If your organisation blocks Python in some folders, set **`pymycelium.pythonPath
 
 ## Privacy and security
 
-* **Your code stays on your computer.** The analyzer runs locally and never uploads anything. It reads files with Python's parser and **never executes your code**.
-* It answers only requests addressed to this computer from its own pages, so websites and other devices can't query it. Reading folders and clearing the cache also require a secret token that changes every session.
-* It starts only when you use PyMycelium, and it exits when VS Code closes, including after a crash.
-* The graph page loads its code viewer (Monaco) and fonts from public CDNs. When offline, it falls back to a built-in viewer.
-* Analyses are cached in `~/.pymycelium`, limited to the 40 most recent projects. **PyMycelium: Clear Cache** removes everything.
+* **Your code stays on your computer.** The analyzer runs locally and uploads nothing. It reads files with Python's parser and **never executes your code**.
+* It accepts requests only when they are addressed to this computer and come from its own page, so websites and other devices can't query it.
+* Each session gets a random secret token, and every request must carry it, so other programs on your PC can't read your code through it either.
+* The graph page runs under a strict Content-Security-Policy. Fonts are bundled. The only outside resource is the code viewer (Monaco), loaded from a pinned version on jsDelivr; without it, a built-in viewer is used.
+* Cached analyses (`~/.pymycelium`) are stored as plain JSON, never pickle, so a tampered cache file can't run code. Only the 40 most recent projects are kept, and **PyMycelium: Clear Cache** removes everything.
+* The analyzer starts only when you use PyMycelium and exits when VS Code closes, including after a crash.
+
+Found a security issue? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Limits
 
-Static analysis can't follow calls made through `getattr`, dictionaries of functions, monkey-patching or untyped parameters. These appear as "not resolved" in a function's call list and are never guessed. Memory use is roughly 200 MB per 1,000 Python files while analysing.
+Static analysis can't follow calls made through `getattr`, dictionaries of functions, monkey-patching or untyped parameters. These appear as "not resolved" in a function's call list and are never guessed; turn on **Unresolved** to see them in the graph too. Usage counts cover code PyMycelium can resolve: a name reached only through `getattr` or a string is not counted. Memory use is roughly 200 MB per 1,000 Python files while analysing.
 
 ## Without VS Code
 
